@@ -211,7 +211,17 @@ static size_t build_devlist(uint8_t *out)
     n = 12;
     usb_device(out + n);
     n += 312;
-    n += interface_desc(out + n);
+    {
+        /* usb_device() reports one interface; the protocol requires one
+         * usbip_usb_interface record per interface even before the config
+         * descriptor is known. */
+        uint32_t nif = interface_desc(out + n);
+        if (nif < 4) {
+            memset(out + n, 0, 4);
+            nif = 4;
+        }
+        n += nif;
+    }
     return n;
 }
 
