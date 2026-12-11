@@ -1,4 +1,6 @@
 #include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -197,6 +199,16 @@ static void lcd_draw_cursor(uint16_t *buffer)
         }
 }
 
+void lcd_debug_info(uint32_t *control, uint32_t *upbase, uint32_t *lpbase,
+                    uint32_t *framebuffer, uint32_t *int_mask)
+{
+    *control = lcd.control;
+    *upbase = lcd.upbase;
+    *lpbase = lcd.lpbase;
+    *framebuffer = lcd.framebuffer;
+    *int_mask = lcd.int_mask;
+}
+
 /* Draw the current screen into a 16bpp bitmap. */
 void lcd_cx_draw_frame(uint16_t *buffer) {
     uint32_t mode = lcd.control >> 1 & 7;
@@ -386,8 +398,14 @@ void lcd_write_word(uint32_t addr, uint32_t value) {
             case 0x000: case 0x004: case 0x008: case 0x00C:
                 lcd.timing[offset >> 2] = value;
                 return;
-            case 0x010: lcd.upbase = value & ~0b111; if(value & 0b111) gui_debug_printf("Warning: LCD framebuffer not 8-byte aligned!"); return;
-            case 0x014: lcd.lpbase = value & ~0b111; if(value & 0b111) gui_debug_printf("Warning: LCD framebuffer not 8-byte aligned!"); return;
+            case 0x010:
+                if (getenv("FB_LCD_LOG"))
+                    fprintf(stderr, "LCD upbase=%08x\n", value);
+                lcd.upbase = value & ~0b111; if(value & 0b111) gui_debug_printf("Warning: LCD framebuffer not 8-byte aligned!"); return;
+            case 0x014:
+                if (getenv("FB_LCD_LOG"))
+                    fprintf(stderr, "LCD lpbase=%08x\n", value);
+                lcd.lpbase = value & ~0b111; if(value & 0b111) gui_debug_printf("Warning: LCD framebuffer not 8-byte aligned!"); return;
             case 0x018:
                 if (emulate_cx) goto write_control;
 write_int_mask:
@@ -397,6 +415,8 @@ write_int_mask:
             case 0x01C:
                 if (emulate_cx) goto write_int_mask;
 write_control:
+                if (getenv("FB_LCD_LOG"))
+                    fprintf(stderr, "LCD control=%08x\n", value);
                 if ((value ^ lcd.control) & 1) {
                     if (value & 1)
                         event_set(SCHED_LCD, 0);

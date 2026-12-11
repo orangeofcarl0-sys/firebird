@@ -15,6 +15,7 @@
 #include "mmu.h"
 #include "gdbstub.h"
 #include "usblink_queue.h"
+#include "usbhost.h"
 #include "os/os.h"
 #include "schedule.h"
 #include "misc.h"
@@ -125,6 +126,8 @@ void throttle_interval_event(int index)
     usblink_timer();
 
     usblink_queue_do();
+
+    usbhost_poll();
 
     int c = gui_getchar();
     if(c != -1)

@@ -1,13 +1,370 @@
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/cpu.h"
 #include "core/debug.h"
 #include "core/emu.h"
+#include "core/keypad.h"
+#include "core/lcd.h"
 #include "core/mem.h"
 #include "core/mmu.h"
+#include "core/translate.h"
+#include "core/usbhost.h"
 #include "core/usblink_queue.h"
+
+/* Headless control channel (--control-port).  Commands are line based and
+ * processed from gui_do_stuff(), i.e. on the emulator thread:
+ *   key <row> <col> <0|1>   press/release a keypad matrix key
+ *   tap <row> <col> [ms]    press, then release after ms (default 120)
+ *   screen <path.ppm>       dump the current LCD as a PPM image
+ *   status                  reply with the current PC
+ *   ping                    reply with "pong"
+ * This replaces the GUI keypad for automated boot tests. */
+static int control_port = 0;
+static int control_listen = -1;
+static int control_client = -1;
+static std::string control_buf;
+
+struct pending_key {
+    int row, col;
+    std::chrono::steady_clock::time_point release;
+};
+static std::vector<pending_key> pending_keys;
+
+static std::vector<uint8_t> boot2_image;
+static uint32_t boot2_base = 0x11800000;
+static bool patch_wipe = false;
+static std::vector<uint8_t> os_image;
+static uint32_t os_base = 0x10000000;
+
+static void apply_wipe_patch()
+{
+    uint8_t *p = (uint8_t *)phys_mem_ptr(0x118011CC, 4);
+    if (!p)
+        return;
+    p[0] = 0x4E;
+    p[1] = 0x00;
+    p[2] = 0x00;
+    p[3] = 0xEA;
+    flush_translations();
+}
+
+static void control_reply(const char *fmt, ...)
+{
+    if (control_client < 0)
+        return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        (void)send(control_client, buf, (size_t)n, MSG_NOSIGNAL);
+}
+
+static void dump_screen_ppm(const char *path)
+{
+    static uint16_t fb[320 * 240];
+    lcd_cx_draw_frame(fb);
+
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        control_reply("ERR screen %s\n", strerror(errno));
+        return;
+    }
+    fprintf(f, "P6\n320 240\n255\n");
+    for (int i = 0; i < 320 * 240; i++) {
+        uint16_t v = fb[i];
+        uint8_t rgb[3];
+        if (!emulate_cx) {
+            /* Classic: 4bpp value in the low nibble, displayed inverted. */
+            uint8_t g = (uint8_t)((~v & 0xF) * 17);
+            rgb[0] = rgb[1] = rgb[2] = g;
+        } else {
+            rgb[0] = (uint8_t)(((v >> 11) & 0x1F) * 255 / 31);
+            rgb[1] = (uint8_t)(((v >> 5) & 0x3F) * 255 / 63);
+            rgb[2] = (uint8_t)((v & 0x1F) * 255 / 31);
+        }
+        fwrite(rgb, 3, 1, f);
+    }
+    fclose(f);
+    control_reply("OK screen\n");
+}
+
+static void control_handle_line(const std::string &line)
+{
+    int row, col, ms;
+    char path[512];
+
+    if (line.rfind("key ", 0) == 0) {
+        if (sscanf(line.c_str(), "key %d %d %d", &row, &col, &ms) == 3) {
+            if (row >= 0 && row < 8 && col >= 0 && col < 11) {
+                ::keypad_set_key(row, col, ms != 0);
+            } else {
+                control_reply("ERR range\n");
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("tap ", 0) == 0) {
+        int n = sscanf(line.c_str(), "tap %d %d %d", &row, &col, &ms);
+        if (n >= 2) {
+            if (n == 2)
+                ms = 120;
+            if (row >= 0 && row < 8 && col >= 0 && col < 11) {
+                ::keypad_set_key(row, col, true);
+                pending_keys.push_back({row, col,
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(ms)});
+            } else {
+                control_reply("ERR range\n");
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("screen ", 0) == 0) {
+        if (sscanf(line.c_str(), "screen %511s", path) == 1)
+            dump_screen_ppm(path);
+        else
+            control_reply("ERR args\n");
+    } else if (line.rfind("fbraw ", 0) == 0) {
+        uint32_t control, upbase, lpbase, fb, int_mask;
+        lcd_debug_info(&control, &upbase, &lpbase, &fb, &int_mask);
+        char path2[512];
+        if (sscanf(line.c_str(), "fbraw %511s", path2) == 1 && fb) {
+            void *src = phys_mem_ptr(fb, 320 * 240 / 2);
+            FILE *f = src ? fopen(path2, "wb") : nullptr;
+            if (f) {
+                fwrite(src, 320 * 240 / 2, 1, f);
+                fclose(f);
+                control_reply("OK fbraw\n");
+            } else {
+                control_reply("ERR fbraw\n");
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line == "lcdinfo") {
+        uint32_t control, upbase, lpbase, fb, int_mask;
+        lcd_debug_info(&control, &upbase, &lpbase, &fb, &int_mask);
+        control_reply("LCD control=%08x upbase=%08x lpbase=%08x fb=%08x im=%x mode=%u\n",
+                      control, upbase, lpbase, fb, int_mask,
+                      (control >> 1) & 7);
+    } else if (line == "usbenum") {
+        bool ok = usbhost_start_enum();
+        control_reply("%s usbenum state=%s setup=%08x\n",
+                      ok ? "OK" : "ERR", usbhost_state_name(),
+                      usbhost_last_setup());
+    } else if (line == "usbstate") {
+        uint32_t dl, cl;
+        usbhost_dev_desc(&dl);
+        usbhost_cfg_desc(&cl);
+        control_reply("USB state=%s dev=%u cfg=%u setup=%08x\n",
+                      usbhost_state_name(), dl, cl, usbhost_last_setup());
+    } else if (line == "usbdesc") {
+        uint32_t dl, cl, i;
+        const uint8_t *d = usbhost_dev_desc(&dl);
+        const uint8_t *c = usbhost_cfg_desc(&cl);
+        char out[1100];
+        int n = 0;
+        n += snprintf(out + n, sizeof(out) - n, "DEV");
+        for (i = 0; i < dl && n < (int)sizeof(out) - 4; i++)
+            n += snprintf(out + n, sizeof(out) - n, " %02x", d[i]);
+        n += snprintf(out + n, sizeof(out) - n, " CFG");
+        for (i = 0; i < cl && n < (int)sizeof(out) - 4; i++)
+            n += snprintf(out + n, sizeof(out) - n, " %02x", c[i]);
+        control_reply("%s\n", out);
+    } else if (line.rfind("usbsend ", 0) == 0) {
+        const char *hex = line.c_str() + 8;
+        uint8_t data[512];
+        uint32_t n = 0;
+        while (hex[0] && hex[1] && n < sizeof(data)) {
+            unsigned v;
+            if (sscanf(hex, "%2x", &v) != 1)
+                break;
+            data[n++] = (uint8_t)v;
+            hex += 2;
+        }
+        bool ok = n > 0 && usbhost_bulk_out(data, n);
+        control_reply("%s usbsend %u\n", ok ? "OK" : "ERR", n);
+    } else if (line == "usbrecv") {
+        uint8_t data[512];
+        uint32_t n;
+        if (!usbhost_bulk_in(data, &n)) {
+            control_reply("NONE\n");
+        } else {
+            char out[1100];
+            int p = snprintf(out, sizeof(out), "RX %u ", n);
+            for (uint32_t i = 0; i < n && p < (int)sizeof(out) - 4; i++)
+                p += snprintf(out + p, sizeof(out) - p, "%02x", data[i]);
+            control_reply("%s\n", out);
+        }
+    } else if (line == "usbrxcount") {
+        control_reply("RXCOUNT %u\n", usbhost_rx_count());
+    } else if (line == "status") {
+        control_reply("PC=%08x CPSR=%08x\n", arm.reg[15], get_cpsr());
+    } else if (line == "kpadinfo") {
+        control_reply("KPC ctl=%x size=%x ien=%x iact=%x row=%u km0=%04x km1=%04x\n",
+                      keypad.kpc.control, keypad.kpc.size,
+                      keypad.kpc.int_enable, keypad.kpc.int_active,
+                      keypad.kpc.current_row, keypad.key_map[0], keypad.key_map[1]);
+    } else if (line == "patchwipe") {
+        patch_wipe = true;
+        apply_wipe_patch();
+        control_reply("OK patchwipe\n");
+    } else if (line == "injectos") {
+        if (os_image.empty()) {
+            control_reply("ERR no os image\n");
+        } else {
+            uint8_t *target = (uint8_t *)phys_mem_ptr(os_base, (uint32_t)os_image.size());
+            if (!target) {
+                control_reply("ERR os too big\n");
+            } else {
+                memcpy(target, os_image.data(), os_image.size());
+                flush_translations();
+                addr_cache_flush();
+                arm.reg[13] = 0xA4009EC8;
+                arm.reg[14] = 0;
+                set_cpsr_full(0x060000D3);
+                arm.reg[15] = os_base;
+                cpu_events &= ~EVENT_WAITING;
+                control_reply("OK injectos PC=%08x\n", arm.reg[15]);
+            }
+        }
+    } else if (line == "ping") {
+        control_reply("pong\n");
+    } else if (!line.empty()) {
+        control_reply("ERR cmd\n");
+    }
+}
+
+static void control_poll()
+{
+    if (control_port <= 0)
+        return;
+
+    if (control_listen < 0) {
+        control_listen = socket(AF_INET, SOCK_STREAM, 0);
+        if (control_listen < 0)
+            return;
+        int one = 1;
+        setsockopt(control_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons((uint16_t)control_port);
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(control_listen, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+            listen(control_listen, 1) < 0) {
+            close(control_listen);
+            control_listen = -1;
+            control_port = 0;
+            return;
+        }
+        fcntl(control_listen, F_SETFL, fcntl(control_listen, F_GETFL) | O_NONBLOCK);
+        fprintf(stderr, "control: listening on 127.0.0.1:%d\n", control_port);
+        fflush(stderr);
+    }
+
+    if (control_client < 0) {
+        control_client = accept(control_listen, nullptr, nullptr);
+        if (control_client >= 0)
+            fcntl(control_client, F_SETFL, fcntl(control_client, F_GETFL) | O_NONBLOCK);
+    }
+
+    if (control_client >= 0) {
+        for (;;) {
+            char buf[512];
+            ssize_t n = recv(control_client, buf, sizeof(buf), 0);
+            if (n > 0) {
+                control_buf.append(buf, (size_t)n);
+            } else if (n == 0) {
+                close(control_client);
+                control_client = -1;
+                control_buf.clear();
+                break;
+            } else {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(control_client);
+                    control_client = -1;
+                    control_buf.clear();
+                }
+                break;
+            }
+            size_t pos;
+            while ((pos = control_buf.find('\n')) != std::string::npos) {
+                std::string line = control_buf.substr(0, pos);
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                control_buf.erase(0, pos + 1);
+                control_handle_line(line);
+            }
+        }
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    for (size_t i = 0; i < pending_keys.size();) {
+        if (now >= pending_keys[i].release) {
+            ::keypad_set_key(pending_keys[i].row, pending_keys[i].col, false);
+            pending_keys.erase(pending_keys.begin() + i);
+        } else {
+            i++;
+        }
+    }
+}
 
 void gui_do_stuff(bool wait)
 {
+    (void)wait;
+    control_poll();
+}
+
+/* Direct BOOT2 boot (--boot2), mirroring nspire_emu's /B option.  BOOT2 is
+ * re-loaded on every reset because SDRAM is cleared.  A minimal fake BOOT1
+ * service table is installed as well: BOOT2 calls it for the secure pointer
+ * table; a plain "bx lr" stub makes the call return, which is enough to reach
+ * the OS loader (the loader's own failure is handled by the test harness). */
+static void headless_boot2_reset()
+{
+    if (boot2_image.empty())
+        return;
+
+    uint8_t *target = (uint8_t *)phys_mem_ptr(boot2_base, (uint32_t)boot2_image.size());
+    if (target)
+        memcpy(target, boot2_image.data(), boot2_image.size());
+    if (patch_wipe)
+        apply_wipe_patch();
+
+    /* BOOT1 service table: pointers at 0x10000, Thumb stubs at 0x10020. */
+    static const struct {
+        uint32_t ptrs[8];
+        uint16_t code[16];
+    } fake_boot1 = {
+        { 0x10021, 0x10025, 0x10029, 0x10031, 0x10039, 0x10040, 0x10023, 0x10023 },
+        { 0x6800, 0x4770, 0x6001, 0x4770, 0x6802, 0x430A, 0x6002, 0x4770,
+          0x6802, 0x438A, 0x6002, 0x4770, 0x6802, 0x404A, 0x6002, 0x4770 }
+    };
+    uint8_t *rom = (uint8_t *)mem_areas[0].ptr;
+    memcpy(rom + 0x10000, &fake_boot1, sizeof(fake_boot1));
+    /* Service 5 is entered in ARM mode (pointer is even): ARM "bx lr". */
+    *(uint32_t *)(rom + 0x10040) = 0xE12FFF1E;
+
+    /* BOOT1 shared block: key map and the service-table pointer. */
+    uint8_t *shared = (uint8_t *)phys_mem_ptr(0xA4012EB0, 0x200);
+    if (shared) {
+        memcpy(shared + 0x1C, keypad.key_map, 0x12);
+        *(uint32_t *)(shared + 0x38) = 0x10000;
+    }
+
+    arm.reg[15] = boot2_base;
 }
 
 void do_stuff(int i)
@@ -70,10 +427,16 @@ static const char OPT_FLASH[]              = "--flash";
 static const char OPT_SNAPSHOT[]           = "--snapshot";
 static const char OPT_RAMPAYLOAD[]         = "--rampayload";
 static const char OPT_RAMPAYLOAD_ADDR[]    = "--rampayload-address";
+static const char OPT_BOOT2[]              = "--boot2";
+static const char OPT_BOOT2_ADDR[]         = "--boot2-address";
+static const char OPT_OS_IMAGE[]           = "--os-image";
+static const char OPT_OS_ADDR[]            = "--os-address";
 static const char OPT_DEBUG_ON_START[]     = "--debug-on-start";
 static const char OPT_DEBUG_ON_WARN[]      = "--debug-on-warn";
 static const char OPT_PRINT_ON_WARN[]      = "--print-on-warn";
 static const char OPT_DIAGS[]              = "--diags";
+static const char OPT_PORT_GDB[]           = "--port-gdb";
+static const char OPT_CONTROL_PORT[]       = "--control-port";
 static const char OPT_HELP[]               = "--help";
 static const uint32_t default_rampayload_base = 0x10000000;
 
@@ -87,16 +450,25 @@ void show_help_menu(void)
 	fprintf(stderr, "  %-24s Path to RAM payload (optional)\n", OPT_RAMPAYLOAD);
 	fprintf(stderr, "  %-24s Address to load RAM payload at (default: 0x%x)\n",
 	       OPT_RAMPAYLOAD_ADDR, default_rampayload_base);
+	fprintf(stderr, "  %-24s Path to decompressed BOOT2 (direct boot, reloaded on reset)\n", OPT_BOOT2);
+	fprintf(stderr, "  %-24s BOOT2 load address (default: 0x11800000)\n", OPT_BOOT2_ADDR);
+	fprintf(stderr, "  %-24s Decrypted OS image for 'injectos' (default: 0x10000000)\n", OPT_OS_IMAGE);
+	fprintf(stderr, "  %-24s OS image load address (default: 0x10000000)\n", OPT_OS_ADDR);
 	fprintf(stderr, "  %-24s Enter debugger on start\n", OPT_DEBUG_ON_START);
 	fprintf(stderr, "  %-24s Enter debugger on warnings\n", OPT_DEBUG_ON_WARN);
 	fprintf(stderr, "  %-24s Print warnings to console\n", OPT_PRINT_ON_WARN);
 	fprintf(stderr, "  %-24s Use diagnostics boot order\n", OPT_DIAGS);
+	fprintf(stderr, "  %-24s Listen for a GDB stub on this TCP port\n", OPT_PORT_GDB);
+	fprintf(stderr, "  %-24s Listen for headless control commands (key/screen/status)\n", OPT_CONTROL_PORT);
 }
 
 int main(int argc, char *argv[])
 {
 	const char *boot1 = nullptr, *flash = nullptr, *snapshot = nullptr, *rampayload = nullptr;
+	const char *boot2_path = nullptr;
+	const char *os_path = nullptr;
 	uint32_t rampayload_base = default_rampayload_base;
+	unsigned port_gdb = 0;
 
 	for(int argi = 1; argi < argc; ++argi)
 	{
@@ -110,6 +482,14 @@ int main(int argc, char *argv[])
 			rampayload = argv[++argi];
 		else if(strcmp(argv[argi], OPT_RAMPAYLOAD_ADDR) == 0)
 			rampayload_base = strtol(argv[++argi], nullptr, 0);
+		else if(strcmp(argv[argi], OPT_BOOT2) == 0)
+			boot2_path = argv[++argi];
+		else if(strcmp(argv[argi], OPT_BOOT2_ADDR) == 0)
+			boot2_base = (uint32_t)strtoul(argv[++argi], nullptr, 0);
+		else if(strcmp(argv[argi], OPT_OS_IMAGE) == 0)
+			os_path = argv[++argi];
+		else if(strcmp(argv[argi], OPT_OS_ADDR) == 0)
+			os_base = (uint32_t)strtoul(argv[++argi], nullptr, 0);
 		else if(strcmp(argv[argi], OPT_DEBUG_ON_START) == 0)
 			debug_on_start = true;
 		else if(strcmp(argv[argi], OPT_DEBUG_ON_WARN) == 0)
@@ -118,6 +498,10 @@ int main(int argc, char *argv[])
 			print_on_warn = true;
 		else if(strcmp(argv[argi], OPT_DIAGS) == 0)
 			boot_order = ORDER_DIAGS;
+		else if(strcmp(argv[argi], OPT_PORT_GDB) == 0)
+			port_gdb = (unsigned)strtoul(argv[++argi], nullptr, 0);
+		else if(strcmp(argv[argi], OPT_CONTROL_PORT) == 0)
+			control_port = (int)strtol(argv[++argi], nullptr, 0);
 		else if (strcmp(argv[argi], OPT_HELP) == 0)
 		{
 			show_help_menu();
@@ -141,10 +525,70 @@ int main(int argc, char *argv[])
 	path_boot1 = boot1;
 	path_flash = flash;
 
-	if(!emu_start(0, 0, snapshot))
+	if (boot2_path)
+	{
+		FILE *f = fopen(boot2_path, "rb");
+		if (!f)
+		{
+			perror(boot2_path);
+			return 3;
+		}
+		fseek(f, 0, SEEK_END);
+		long size = ftell(f);
+		rewind(f);
+		if (size <= 0)
+		{
+			fprintf(stderr, "Empty BOOT2 image\n");
+			fclose(f);
+			return 3;
+		}
+		boot2_image.resize((size_t)size);
+		if (fread(boot2_image.data(), (size_t)size, 1, f) != 1)
+		{
+			perror("Could not read BOOT2 image");
+			fclose(f);
+			return 4;
+		}
+		fclose(f);
+	}
+
+	if (os_path)
+	{
+		FILE *f = fopen(os_path, "rb");
+		if (!f)
+		{
+			perror(os_path);
+			return 3;
+		}
+		fseek(f, 0, SEEK_END);
+		long size = ftell(f);
+		rewind(f);
+		if (size <= 0)
+		{
+			fprintf(stderr, "Empty OS image\n");
+			fclose(f);
+			return 3;
+		}
+		os_image.resize((size_t)size);
+		if (fread(os_image.data(), (size_t)size, 1, f) != 1)
+		{
+			perror("Could not read OS image");
+			fclose(f);
+			return 4;
+		}
+		fclose(f);
+	}
+
+	if(!emu_start(port_gdb, 0, snapshot))
 		return 1;
 
-	if(rampayload)
+	if (!boot2_image.empty())
+	{
+		add_reset_proc(headless_boot2_reset);
+		headless_boot2_reset();
+	}
+
+	if(rampayload && boot2_image.empty())
 	{
 		FILE *f = fopen(rampayload, "rb");
 		if(!f)

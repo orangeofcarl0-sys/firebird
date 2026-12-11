@@ -31,6 +31,8 @@ typedef struct lcd_state {
 
 void lcd_draw_frame(uint8_t *buffer);
 void lcd_cx_draw_frame(uint16_t *buffer);
+void lcd_debug_info(uint32_t *control, uint32_t *upbase, uint32_t *lpbase,
+                    uint32_t *framebuffer, uint32_t *int_mask);
 
 void lcd_reset(void);
 typedef struct emu_snapshot emu_snapshot;

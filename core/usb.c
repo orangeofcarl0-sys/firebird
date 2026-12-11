@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "emu.h"
 #include "usb.h"
+#include "usbhost.h"
 #include "usblink.h"
 #include "interrupt.h"
 #include "mem.h"
@@ -35,6 +36,27 @@ void usb_reset() {
     usb.otgsc = 0x0F20; // 1120 if nothing plugged in
     usb_int_check();
     usblink_reset();
+    usbhost_reset();
+}
+
+/* Host attach/detach: B-session valid/invalid, as seen by the OS device ISR. */
+void usb_host_attach() {
+    usb.otgsc &= ~0x10;       /* clear B-session end value */
+    usb.otgsc |= 0x800;       /* BSV = 1 */
+    usb.otgsc &= ~0x100000;   /* clear BSEIS */
+    usb.otgsc |= 0x80000;     /* BSVIS */
+    usb_int_check();
+}
+
+void usb_host_detach() {
+    usb.otgsc &= ~0x800;      /* B-session no longer valid */
+    usb.otgsc |= 0x10;        /* B-session end value */
+    usb.otgsc |= 0x100000;    /* BSEIS */
+    usb.portsc &= ~1;         /* CCS = 0 */
+    usb.usbsts |= 0x100;      /* suspend/disconnect */
+    usb.usbsts |= 0x04;       /* port change detect */
+    usb.epsr = 0;
+    usb_int_check();
 }
 
 void usb_bus_reset_on() {
@@ -238,7 +260,9 @@ void usb_write_word(uint32_t addr, uint32_t value) {
 
                         uint32_t size = qh->overlay.flags >> 16 & 0x7FFF;
                         uint8_t *buf = (uint8_t*)(intptr_t)phys_mem_ptr(qh->overlay.bufptr[0], size);
-                        usblink_receive(ep, buf, size);
+                        if (!usbhost_ep0_in(ep, buf, size) &&
+                            !usbhost_ep_in(ep, buf, size))
+                            usblink_receive(ep, buf, size);
 
                         usb_complete(qh, 0x10000 << ep, size);
                     } while(!(qh->overlay.next_td & 1));
