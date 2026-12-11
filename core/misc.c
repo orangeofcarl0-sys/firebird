@@ -530,7 +530,8 @@ void pmu_write(uint32_t addr, uint32_t value) {
                 sched_set_clocks(3, new_rates);
                 //warn("Changed clock speeds: %u %u %u", new_rates[0], new_rates[1], new_rates[2]);
                 pmu.clocks = clocks;
-                int_set(INT_POWER, 1); // CX boot1 expects an interrupt
+                if (emulate_cx)
+                    int_set(INT_POWER, 1); // CX boot1 expects an interrupt
             }
             return;
         case 0x10: pmu.on_irq_enabled = value; return;
