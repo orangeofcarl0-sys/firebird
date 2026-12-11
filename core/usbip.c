@@ -251,7 +251,7 @@ static void handle_control(struct urb *u)
     uint8_t bm = u->setup[0], req = u->setup[1];
     uint16_t value = u->setup[2] | (u->setup[3] << 8);
     uint16_t length = u->setup[6] | (u->setup[7] << 8);
-    uint8_t out[512];
+    uint8_t out[4096];
     uint32_t n = 0;
     int standard = (bm & 0x60) == 0;
 
@@ -351,7 +351,7 @@ static void submit_urb(uint32_t seq, uint32_t devid, uint32_t dir,
 
 static void service_pending(void)
 {
-    uint8_t data[512];
+    uint8_t data[4096];
     uint32_t n;
     uint64_t now = now_ms();
     for (int i = 0; i < MAX_URBS; i++) {

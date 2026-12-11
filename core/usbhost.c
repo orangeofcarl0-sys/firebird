@@ -18,16 +18,16 @@ static uint8_t dev_desc[64];
 static uint32_t dev_desc_len;
 static uint8_t cfg_desc[512];
 static uint32_t cfg_desc_len;
-static uint8_t ep0_tmp[512];
+static uint8_t ep0_tmp[2048];
 static uint32_t ep0_tmp_len;
 static bool host_mode;
-static uint8_t pending_out[512];
+static uint8_t pending_out[2048];
 static uint32_t pending_out_len;
 static bool pending_out_valid;
 
 #define RXQ_FRAMES 16
 struct rx_frame {
-    uint8_t data[512];
+    uint8_t data[2048];
     uint32_t len;
 };
 static struct rx_frame rxq[RXQ_FRAMES];
@@ -280,7 +280,7 @@ bool usbhost_ep0_send_out(const void *data, uint32_t size)
 {
     if (!host_mode || !(usb.epsr & 1))
         return false;
-    if (size > 512)
+    if (size > 2048)
         return false;
     usb_receive_packet(0, data, size);
     return true;

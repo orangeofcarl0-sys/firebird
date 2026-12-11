@@ -65,7 +65,7 @@ static void control_reply(const char *fmt, ...)
 {
     if (control_client < 0)
         return;
-    char buf[4096];
+    char buf[16384];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -191,7 +191,7 @@ static void control_handle_line(const std::string &line)
         control_reply("%s\n", out);
     } else if (line.rfind("usbsend ", 0) == 0) {
         const char *hex = line.c_str() + 8;
-        uint8_t data[512];
+        uint8_t data[2048];
         uint32_t n = 0;
         while (hex[0] && hex[1] && n < sizeof(data)) {
             unsigned v;
@@ -218,7 +218,7 @@ static void control_handle_line(const std::string &line)
         control_reply("%s usbctl\n", ok ? "OK" : "ERR");
     } else if (line.rfind("usbep0out ", 0) == 0) {
         const char *hex = line.c_str() + 10;
-        uint8_t data[512];
+        uint8_t data[2048];
         uint32_t n = 0;
         while (hex[0] && hex[1] && n < sizeof(data)) {
             unsigned v;
@@ -230,12 +230,12 @@ static void control_handle_line(const std::string &line)
         bool ok = usbhost_ep0_send_out(data, n);
         control_reply("%s usbep0out %u\n", ok ? "OK" : "ERR", n);
     } else if (line == "usbep0read") {
-        uint8_t data[512];
+        uint8_t data[2048];
         uint32_t n;
         if (!usbhost_ep0_read(data, &n)) {
             control_reply("NONE\n");
         } else {
-            char out[3000];
+            char out[8192];
             int p = snprintf(out, sizeof(out), "EP0 %u ", n);
             for (uint32_t i = 0; i < n && p < (int)sizeof(out) - 4; i++)
                 p += snprintf(out + p, sizeof(out) - p, "%02x", data[i]);
@@ -252,12 +252,12 @@ static void control_handle_line(const std::string &line)
         usb_host_attach();
         control_reply("OK usbattach\n");
     } else if (line == "usbrecv") {
-        uint8_t data[512];
+        uint8_t data[2048];
         uint32_t n;
         if (!usbhost_bulk_in(data, &n)) {
             control_reply("NONE\n");
         } else {
-        char out[3000];
+        char out[8192];
         int p = snprintf(out, sizeof(out), "RX %u ", n);
             for (uint32_t i = 0; i < n && p < (int)sizeof(out) - 4; i++)
                 p += snprintf(out + p, sizeof(out) - p, "%02x", data[i]);
