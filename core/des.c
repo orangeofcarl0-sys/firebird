@@ -173,6 +173,21 @@ uint32_t des_read_word(uint32_t addr) {
     return bad_read_word(addr);
 }
 
+#define DES_KEY_LOG_MAX 64
+static uint32_t des_klog_off[DES_KEY_LOG_MAX];
+static uint32_t des_klog_val[DES_KEY_LOG_MAX];
+static unsigned des_klog_n;
+
+void des_key_log(uint32_t *offs, uint32_t *vals, unsigned *count)
+{
+    unsigned n = des_klog_n < DES_KEY_LOG_MAX ? des_klog_n : DES_KEY_LOG_MAX;
+    for (unsigned i = 0; i < n; i++) {
+        offs[i] = des_klog_off[i];
+        vals[i] = des_klog_val[i];
+    }
+    *count = n;
+}
+
 void des_write_word(uint32_t addr, uint32_t value) {
     switch (addr & 0x3FFFFFF) {
         case 0x10000: des.block[0] = value; return;
@@ -180,6 +195,11 @@ void des_write_word(uint32_t addr, uint32_t value) {
         case 0x10008: case 0x1000C:
         case 0x10010: case 0x10014:
         case 0x10018: case 0x1001C:
+            if (des_klog_n < DES_KEY_LOG_MAX) {
+                des_klog_off[des_klog_n] = addr & 0x3FFFFFF;
+                des_klog_val[des_klog_n] = value;
+                des_klog_n++;
+            }
             des.key[(addr - 8) >> 2 & 7] = value;
             des.key_schedule_valid = false;
             return;

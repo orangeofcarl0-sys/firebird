@@ -23,6 +23,8 @@ bool des_suspend(emu_snapshot *snapshot);
 bool des_resume(const emu_snapshot *snapshot);
 uint32_t des_read_word(uint32_t addr);
 void des_write_word(uint32_t addr, uint32_t value);
+/* Debug: recent writes to the 3DES key registers (boot1 service 5 capture). */
+void des_key_log(uint32_t *offs, uint32_t *vals, unsigned *count);
 
 #ifdef __cplusplus
 }

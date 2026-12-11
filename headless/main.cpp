@@ -13,6 +13,7 @@
 
 #include "core/cpu.h"
 #include "core/debug.h"
+#include "core/des.h"
 #include "core/emu.h"
 #include "core/keypad.h"
 #include "core/lcd.h"
@@ -260,6 +261,15 @@ static void control_handle_line(const std::string &line)
         control_reply("PMU clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d\n",
                       pmu.clocks, pmu.wake_mask, pmu.disable, pmu.disable2,
                       pmu.on_irq_enabled ? 1 : 0);
+    } else if (line == "deskeylog") {
+        uint32_t offs[64], vals[64];
+        unsigned n;
+        des_key_log(offs, vals, &n);
+        char out[2048];
+        int p = snprintf(out, sizeof(out), "DESLOG %u", n);
+        for (unsigned i = 0; i < n && p < (int)sizeof(out) - 16; i++)
+            p += snprintf(out + p, sizeof(out) - p, " %x:%08x", offs[i], vals[i]);
+        control_reply("%s\n", out);
     } else if (line.rfind("mem ", 0) == 0) {
         unsigned addr, len;
         if (sscanf(line.c_str(), "mem %x %u", &addr, &len) == 2 && len <= 256) {
