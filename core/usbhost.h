@@ -39,6 +39,7 @@ bool usbhost_ep0_out(int ep, const void *buf, uint32_t size);
 
 /* Raw bulk endpoint 1 (the only bulk endpoint in the device descriptor). */
 bool usbhost_bulk_out(const void *data, uint32_t size);
+bool usbhost_try_send(void);
 /* Returns the next captured IN frame, or false if the queue is empty. */
 bool usbhost_bulk_in(uint8_t *buf, uint32_t *size);
 uint32_t usbhost_rx_count(void);

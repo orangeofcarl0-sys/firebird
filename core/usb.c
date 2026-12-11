@@ -248,6 +248,8 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                     usb_prime(qh, 1 << ep);
 
                     usblink_complete_send(ep);
+                    if (ep == 1)
+                        usbhost_try_send();
                 }
                 if (value & (0x10000 << ep)) {
                     //printf("Priming endpoint %d for transmit\n", ep);

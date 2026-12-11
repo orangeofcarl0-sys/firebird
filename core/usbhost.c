@@ -21,6 +21,9 @@ static uint32_t cfg_desc_len;
 static uint8_t ep0_tmp[512];
 static uint32_t ep0_tmp_len;
 static bool host_mode;
+static uint8_t pending_out[512];
+static uint32_t pending_out_len;
+static bool pending_out_valid;
 
 #define RXQ_FRAMES 16
 struct rx_frame {
@@ -56,6 +59,8 @@ void usbhost_reset(void)
     dev_desc_len = cfg_desc_len = ep0_tmp_len = 0;
     host_mode = false;
     rx_head = rx_tail = 0;
+    pending_out_len = 0;
+    pending_out_valid = false;
 }
 
 bool usbhost_start_enum(void)
@@ -197,13 +202,30 @@ bool usbhost_ep_in(int ep, const void *buf, uint32_t size)
     return true;
 }
 
+bool usbhost_try_send(void)
+{
+    if (!host_mode || !pending_out_valid || !(usb.epsr & (1 << 1)))
+        return false;
+    usb_receive_packet(1, pending_out, pending_out_len);
+    pending_out_valid = false;
+    return true;
+}
+
 bool usbhost_bulk_out(const void *data, uint32_t size)
 {
-    if (!host_mode || !(usb.epsr & (1 << 1)))
+    if (!host_mode)
         return false;
-    if (size > 512)
+    if (size > sizeof(pending_out))
         return false;
-    usb_receive_packet(1, data, size);
+    if (usb.epsr & (1 << 1)) {
+        usb_receive_packet(1, data, size);
+        return true;
+    }
+    /* Endpoint not primed yet: queue one packet and deliver it on EPPRIME. */
+    if (data && size)
+        memcpy(pending_out, data, size);
+    pending_out_len = size;
+    pending_out_valid = true;
     return true;
 }
 

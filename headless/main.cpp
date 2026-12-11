@@ -19,6 +19,7 @@
 #include "core/mem.h"
 #include "core/mmu.h"
 #include "core/translate.h"
+#include "core/usb.h"
 #include "core/usbhost.h"
 #include "core/usblink_queue.h"
 
@@ -196,6 +197,16 @@ static void control_handle_line(const std::string &line)
         }
         bool ok = n > 0 && usbhost_bulk_out(data, n);
         control_reply("%s usbsend %u\n", ok ? "OK" : "ERR", n);
+    } else if (line == "usbzlp") {
+        bool ok = usbhost_bulk_out(nullptr, 0);
+        control_reply("%s usbzlp\n", ok ? "OK" : "ERR");
+    } else if (line == "usbdetach") {
+        usb_host_detach();
+        usbhost_reset();
+        control_reply("OK usbdetach\n");
+    } else if (line == "usbattach") {
+        usb_host_attach();
+        control_reply("OK usbattach\n");
     } else if (line == "usbrecv") {
         uint8_t data[512];
         uint32_t n;
