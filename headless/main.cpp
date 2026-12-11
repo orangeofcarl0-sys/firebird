@@ -21,6 +21,7 @@
 #include "core/translate.h"
 #include "core/usb.h"
 #include "core/usbhost.h"
+#include "core/usbip.h"
 #include "core/usblink_queue.h"
 
 /* Headless control channel (--control-port).  Commands are line based and
@@ -485,6 +486,7 @@ static const char OPT_BOOT2[]              = "--boot2";
 static const char OPT_BOOT2_ADDR[]         = "--boot2-address";
 static const char OPT_OS_IMAGE[]           = "--os-image";
 static const char OPT_OS_ADDR[]            = "--os-address";
+static const char OPT_USBIP_PORT[]         = "--usbip-port";
 static const char OPT_DEBUG_ON_START[]     = "--debug-on-start";
 static const char OPT_DEBUG_ON_WARN[]      = "--debug-on-warn";
 static const char OPT_PRINT_ON_WARN[]      = "--print-on-warn";
@@ -508,6 +510,7 @@ void show_help_menu(void)
 	fprintf(stderr, "  %-24s BOOT2 load address (default: 0x11800000)\n", OPT_BOOT2_ADDR);
 	fprintf(stderr, "  %-24s Decrypted OS image for 'injectos' (default: 0x10000000)\n", OPT_OS_IMAGE);
 	fprintf(stderr, "  %-24s OS image load address (default: 0x10000000)\n", OPT_OS_ADDR);
+	fprintf(stderr, "  %-24s Native USB/IP server port (0 = disabled)\n", OPT_USBIP_PORT);
 	fprintf(stderr, "  %-24s Enter debugger on start\n", OPT_DEBUG_ON_START);
 	fprintf(stderr, "  %-24s Enter debugger on warnings\n", OPT_DEBUG_ON_WARN);
 	fprintf(stderr, "  %-24s Print warnings to console\n", OPT_PRINT_ON_WARN);
@@ -523,6 +526,7 @@ int main(int argc, char *argv[])
 	const char *os_path = nullptr;
 	uint32_t rampayload_base = default_rampayload_base;
 	unsigned port_gdb = 0;
+	int usbip_port = 0;
 
 	for(int argi = 1; argi < argc; ++argi)
 	{
@@ -544,6 +548,8 @@ int main(int argc, char *argv[])
 			os_path = argv[++argi];
 		else if(strcmp(argv[argi], OPT_OS_ADDR) == 0)
 			os_base = (uint32_t)strtoul(argv[++argi], nullptr, 0);
+		else if(strcmp(argv[argi], OPT_USBIP_PORT) == 0)
+			usbip_port = (int)strtol(argv[++argi], nullptr, 0);
 		else if(strcmp(argv[argi], OPT_DEBUG_ON_START) == 0)
 			debug_on_start = true;
 		else if(strcmp(argv[argi], OPT_DEBUG_ON_WARN) == 0)
@@ -635,6 +641,9 @@ int main(int argc, char *argv[])
 
 	if(!emu_start(port_gdb, 0, snapshot))
 		return 1;
+
+	if (usbip_port > 0)
+		usbip_start(usbip_port);
 
 	if (!boot2_image.empty())
 	{

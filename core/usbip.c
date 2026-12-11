@@ -1,0 +1,548 @@
+/* Native USB/IP 1.1 server.
+ *
+ * Single-threaded: all socket and usbhost work happens in usbip_poll(),
+ * which is called from the emulator's 100 Hz throttle event.  This keeps
+ * every usbhost call on the CPU thread and avoids locking.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+#include "emu.h"
+#include "usb.h"
+#include "usbhost.h"
+#include "usbip.h"
+
+#define OP_REQ_DEVLIST 0x8005
+#define OP_REP_DEVLIST 0x0005
+#define OP_REQ_IMPORT  0x8003
+#define OP_REP_IMPORT  0x0003
+#define USBIP_VERSION  0x0111
+#define CMD_SUBMIT 1
+#define CMD_UNLINK 2
+#define RET_SUBMIT 3
+#define RET_UNLINK 4
+
+#define MAX_URBS 64
+#define RX_SIZE (128 * 1024)
+#define TX_SIZE (256 * 1024)
+
+struct urb {
+    int used;
+    int kind; /* 1=bulk in, 2=control in */
+    uint32_t seq, devid, dir, ep;
+    uint32_t len;
+    uint8_t setup[8];
+    uint8_t *out;
+    uint64_t deadline;
+};
+
+static int listen_fd = -1;
+static int client_fd = -1;
+static uint8_t rx[RX_SIZE];
+static size_t rxlen;
+static uint8_t tx[TX_SIZE];
+static size_t txlen;
+static int imported;
+static struct urb urbs[MAX_URBS];
+static uint8_t dev_desc[64], cfg_desc[512];
+static uint32_t dev_len, cfg_len;
+static uint64_t next_enum_ms;
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v;
+}
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void set_nonblock(int fd)
+{
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
+
+static void flush_tx(void)
+{
+    size_t off = 0;
+    while (client_fd >= 0 && off < txlen) {
+        ssize_t n = send(client_fd, tx + off, txlen - off, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            break;
+        } else {
+            close(client_fd);
+            client_fd = -1;
+            break;
+        }
+    }
+    if (off) {
+        memmove(tx, tx + off, txlen - off);
+        txlen -= off;
+    }
+}
+
+static void queue_bytes(const void *data, size_t len)
+{
+    if (txlen + len > sizeof(tx))
+        flush_tx();
+    if (txlen + len > sizeof(tx))
+        return;
+    memcpy(tx + txlen, data, len);
+    txlen += len;
+}
+
+static void queue_ret(uint32_t command, uint32_t seq, uint32_t devid,
+                      uint32_t dir, uint32_t ep, int32_t status,
+                      const uint8_t *data, uint32_t len)
+{
+    uint8_t h[48];
+    memset(h, 0, sizeof(h));
+    put32(h + 0, command);
+    put32(h + 4, seq);
+    put32(h + 8, devid);
+    put32(h + 12, dir);
+    put32(h + 16, ep);
+    put32(h + 20, (uint32_t)status);
+    put32(h + 24, len);
+    queue_bytes(h, sizeof(h));
+    if (len)
+        queue_bytes(data, len);
+}
+
+static void usb_device(uint8_t *out)
+{
+    memset(out, 0, 312);
+    const char *path = "/sys/devices/platform/vhci_hcd.0/usb1/1-1";
+    const char *busid = "1-1";
+    memcpy(out, path, strlen(path));
+    memcpy(out + 256, busid, strlen(busid));
+    put32(out + 288, 1);   /* busnum */
+    put32(out + 292, 2);   /* devnum */
+    put32(out + 296, 2);   /* full speed: 64-byte bulk is valid */
+    if (dev_len >= 14) {
+        out[300] = dev_desc[8]; out[301] = dev_desc[9];   /* idVendor */
+        out[302] = dev_desc[10]; out[303] = dev_desc[11]; /* idProduct */
+        out[304] = dev_desc[12]; out[305] = dev_desc[13]; /* bcdDevice */
+        out[306] = dev_desc[4]; out[307] = dev_desc[5];
+        out[308] = dev_desc[6];
+    }
+    out[309] = 1; /* bConfigurationValue */
+    out[310] = 1; /* bNumConfigurations */
+    out[311] = 1; /* bNumInterfaces */
+}
+
+static uint32_t interface_desc(uint8_t *out)
+{
+    uint32_t i = 0, n = 0;
+    while (i + 2 <= cfg_len) {
+        uint32_t blen = cfg_desc[i];
+        if (blen < 2 || i + blen > cfg_len)
+            break;
+        if (cfg_desc[i + 1] == 4 && blen >= 9) {
+            out[n++] = cfg_desc[i + 5];
+            out[n++] = cfg_desc[i + 6];
+            out[n++] = cfg_desc[i + 7];
+            out[n++] = 0;
+            i += blen;
+            while (i + 2 <= cfg_len && cfg_desc[i + 1] == 5)
+                i += cfg_desc[i];
+            continue;
+        }
+        i += blen;
+    }
+    return n;
+}
+
+static void reply_devlist(void)
+{
+    uint8_t hdr[8], dev[312], ifs[64];
+    uint32_t nif;
+    put32(hdr + 0, USBIP_VERSION);
+    put32(hdr + 4, OP_REP_DEVLIST);
+    put32(hdr + 8 - 8 + 4, 0); /* status is at offset 4? fixed below */
+    /* op_common is version(2), code(2), status(4) */
+    hdr[0] = USBIP_VERSION >> 8; hdr[1] = USBIP_VERSION;
+    hdr[2] = OP_REP_DEVLIST >> 8; hdr[3] = OP_REP_DEVLIST;
+    put32(hdr + 4, 0);      /* status */
+    queue_bytes(hdr, 8);
+    {
+        uint8_t ndev[4];
+        put32(ndev, 1);
+        queue_bytes(ndev, 4);
+    }
+    usb_device(dev);
+    queue_bytes(dev, sizeof(dev));
+    nif = interface_desc(ifs);
+    queue_bytes(ifs, nif);
+}
+
+static void reply_import(void)
+{
+    uint8_t hdr[8], dev[312];
+    hdr[0] = USBIP_VERSION >> 8; hdr[1] = USBIP_VERSION;
+    hdr[2] = OP_REP_IMPORT >> 8; hdr[3] = OP_REP_IMPORT;
+    put32(hdr + 4, 0);
+    queue_bytes(hdr, 8);
+    usb_device(dev);
+    queue_bytes(dev, sizeof(dev));
+}
+
+static uint8_t *string_desc(uint8_t index, uint32_t *len)
+{
+    static uint8_t buf[128];
+    const char *s = "";
+    if (index == 0) s = "en-US";
+    else if (index == 1) s = "TI-Nspire";
+    else if (index == 2) s = "Texas Instruments";
+    else if (index == 3) s = "0000000000";
+    uint32_t n = 2;
+    for (const char *p = s; *p && n + 2 < sizeof(buf); p++) {
+        buf[n++] = (uint8_t)*p;
+        buf[n++] = 0;
+    }
+    buf[0] = n;
+    buf[1] = 3;
+    *len = n;
+    return buf;
+}
+
+static struct urb *alloc_urb(void)
+{
+    for (int i = 0; i < MAX_URBS; i++) {
+        if (!urbs[i].used) {
+            memset(&urbs[i], 0, sizeof(urbs[i]));
+            urbs[i].used = 1;
+            return &urbs[i];
+        }
+    }
+    return NULL;
+}
+
+static void free_urb(struct urb *u)
+{
+    if (u->out)
+        free(u->out);
+    u->used = 0;
+    u->out = NULL;
+}
+
+static void handle_control(struct urb *u)
+{
+    uint8_t bm = u->setup[0], req = u->setup[1];
+    uint16_t value = u->setup[2] | (u->setup[3] << 8);
+    uint16_t length = u->setup[6] | (u->setup[7] << 8);
+    uint8_t out[512];
+    uint32_t n = 0;
+    int standard = (bm & 0x60) == 0;
+
+    if (standard) {
+        if (req == 6) {
+            uint8_t type = value >> 8;
+            if (type == 1) {
+                n = dev_len; memcpy(out, dev_desc, n);
+            } else if (type == 2) {
+                n = cfg_len; memcpy(out, cfg_desc, n);
+            } else if (type == 3) {
+                uint8_t *s = string_desc(value & 0xFF, &n);
+                memcpy(out, s, n);
+            } else {
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
+                          -32, NULL, 0);
+                free_urb(u);
+                return;
+            }
+            if (n > length) n = length;
+            queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, out, n);
+        } else if (req == 0) {
+            out[0] = out[1] = 0;
+            queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, out, 2);
+        } else if (req == 8) {
+            out[0] = 1;
+            queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, out, 1);
+        } else if (req == 10) {
+            out[0] = 0;
+            queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, out, 1);
+        } else {
+            queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, NULL, 0);
+        }
+        free_urb(u);
+        return;
+    }
+
+    /* Vendor/class request: forward to the emulated OS. */
+    usbhost_control_setup(u->setup);
+    if (u->dir == 0 && u->len && u->out) {
+        usbhost_ep0_send_out(u->out, u->len);
+        queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, NULL, 0);
+        free_urb(u);
+        return;
+    }
+    if (u->dir == 1 && length) {
+        u->kind = 2;
+        u->deadline = now_ms() + 1000;
+        return;
+    }
+    queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, NULL, 0);
+    free_urb(u);
+}
+
+static void submit_urb(uint32_t seq, uint32_t devid, uint32_t dir,
+                       uint32_t ep, uint32_t flags, uint32_t buflen,
+                       const uint8_t *setup, const uint8_t *data)
+{
+    (void)flags;
+    struct urb *u = alloc_urb();
+    if (!u) {
+        queue_ret(RET_SUBMIT, seq, devid, dir, ep, -12, NULL, 0);
+        return;
+    }
+    u->seq = seq; u->devid = devid; u->dir = dir; u->ep = ep; u->len = buflen;
+    memcpy(u->setup, setup, 8);
+
+    if (ep == 0) {
+        handle_control(u);
+        return;
+    }
+    if (ep == 1 && dir == 0) {
+        if (buflen) {
+            u->out = malloc(buflen);
+            if (!u->out) {
+                queue_ret(RET_SUBMIT, seq, devid, dir, ep, -12, NULL, 0);
+                free_urb(u);
+                return;
+            }
+            memcpy(u->out, data, buflen);
+            usbhost_bulk_out(u->out, buflen);
+        } else {
+            usbhost_bulk_out(NULL, 0);
+        }
+        queue_ret(RET_SUBMIT, seq, devid, dir, ep, 0, NULL, 0);
+        free_urb(u);
+        return;
+    }
+    if (ep == 1 && dir == 1) {
+        u->kind = 1;
+        u->deadline = now_ms() + 2000;
+        return;
+    }
+    queue_ret(RET_SUBMIT, seq, devid, dir, ep, -32, NULL, 0);
+    free_urb(u);
+}
+
+static void service_pending(void)
+{
+    uint8_t data[512];
+    uint32_t n;
+    uint64_t now = now_ms();
+    for (int i = 0; i < MAX_URBS; i++) {
+        struct urb *u = &urbs[i];
+        if (!u->used || !u->kind)
+            continue;
+        if (u->kind == 1) {
+            if (usbhost_bulk_in(data, &n)) {
+                if (n > u->len) n = u->len;
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, data, n);
+                free_urb(u);
+            } else if (now > u->deadline) {
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, -110, NULL, 0);
+                free_urb(u);
+            }
+        } else if (u->kind == 2) {
+            if (usbhost_ep0_read(data, &n)) {
+                uint16_t length = u->setup[6] | (u->setup[7] << 8);
+                if (n > length) n = length;
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, 0, data, n);
+                free_urb(u);
+            } else if (now > u->deadline) {
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, -110, NULL, 0);
+                free_urb(u);
+            }
+        }
+    }
+}
+
+static void parse_client(void)
+{
+    size_t off = 0;
+    while (1) {
+        if (!imported) {
+            if (rxlen - off < 8)
+                break;
+            uint16_t code = ((uint16_t)rx[off + 2] << 8) | rx[off + 3];
+            if (code == OP_REQ_DEVLIST) {
+                reply_devlist();
+                off += 8;
+            } else if (code == OP_REQ_IMPORT) {
+                if (rxlen - off < 40)
+                    break;
+                reply_import();
+                imported = 1;
+                off += 40;
+            } else {
+                off += 8;
+            }
+            continue;
+        }
+        if (rxlen - off < 48)
+            break;
+        uint32_t cmd = be32(rx + off);
+        uint32_t seq = be32(rx + off + 4);
+        uint32_t devid = be32(rx + off + 8);
+        uint32_t dir = be32(rx + off + 12);
+        uint32_t ep = be32(rx + off + 16);
+        if (cmd == CMD_UNLINK) {
+            uint32_t target = be32(rx + off + 20);
+            for (int i = 0; i < MAX_URBS; i++) {
+                if (urbs[i].used && urbs[i].seq == target) {
+                    free_urb(&urbs[i]);
+                    break;
+                }
+            }
+            queue_ret(RET_UNLINK, seq, 0, 0, 0, 0, NULL, 0);
+            off += 48;
+            continue;
+        }
+        if (cmd != CMD_SUBMIT) {
+            off += 48;
+            continue;
+        }
+        uint32_t flags = be32(rx + off + 20);
+        uint32_t buflen = be32(rx + off + 24);
+        const uint8_t *setup = rx + off + 40;
+        if (dir == 0 && buflen) {
+            if (rxlen - off < 48 + buflen)
+                break;
+            submit_urb(seq, devid, dir, ep, flags, buflen, setup, rx + off + 48);
+            off += 48 + buflen;
+        } else {
+            submit_urb(seq, devid, dir, ep, flags, buflen, setup, NULL);
+            off += 48;
+        }
+    }
+    if (off) {
+        memmove(rx, rx + off, rxlen - off);
+        rxlen -= off;
+    }
+}
+
+void usbip_start(int port)
+{
+    if (port <= 0)
+        return;
+    listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd < 0)
+        return;
+    int one = 1;
+    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        listen(listen_fd, 1) < 0) {
+        close(listen_fd);
+        listen_fd = -1;
+        return;
+    }
+    set_nonblock(listen_fd);
+    fprintf(stderr, "usbip: listening on :%d\n", port);
+}
+
+static void drop_client(void)
+{
+    if (client_fd >= 0)
+        close(client_fd);
+    client_fd = -1;
+    imported = 0;
+    rxlen = txlen = 0;
+    for (int i = 0; i < MAX_URBS; i++)
+        if (urbs[i].used)
+            free_urb(&urbs[i]);
+}
+
+void usbip_stop(void)
+{
+    drop_client();
+    if (listen_fd >= 0)
+        close(listen_fd);
+    listen_fd = -1;
+}
+
+void usbip_poll(void)
+{
+    if (listen_fd < 0)
+        return;
+
+    if (client_fd < 0) {
+        client_fd = accept(listen_fd, NULL, NULL);
+        if (client_fd < 0)
+            return;
+        set_nonblock(client_fd);
+        imported = 0;
+        rxlen = txlen = 0;
+        memset(urbs, 0, sizeof(urbs));
+        fprintf(stderr, "usbip: client connected\n");
+        usbhost_start_enum();
+        next_enum_ms = now_ms() + 1000;
+    }
+
+    /* Read whatever the client sent. */
+    while (rxlen < sizeof(rx)) {
+        ssize_t n = recv(client_fd, rx + rxlen, sizeof(rx) - rxlen, 0);
+        if (n > 0) {
+            rxlen += (size_t)n;
+        } else if (n == 0) {
+            drop_client();
+            return;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            break;
+        } else {
+            drop_client();
+            return;
+        }
+    }
+
+    /* Make sure the emulated device is enumerated before answering. */
+    if (!dev_len) {
+        if (usbhost_state() == USBHOST_READY) {
+            uint32_t n;
+            const uint8_t *d = usbhost_dev_desc(&n);
+            dev_len = n; memcpy(dev_desc, d, n);
+            d = usbhost_cfg_desc(&n);
+            cfg_len = n; memcpy(cfg_desc, d, n);
+        } else if (usbhost_state() == USBHOST_ERROR) {
+            if (now_ms() > next_enum_ms) {
+                usbhost_reset();
+                usbhost_start_enum();
+                next_enum_ms = now_ms() + 1000;
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+
+    parse_client();
+    service_pending();
+    flush_tx();
+}
