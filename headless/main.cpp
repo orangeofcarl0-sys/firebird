@@ -64,7 +64,7 @@ static void control_reply(const char *fmt, ...)
 {
     if (control_client < 0)
         return;
-    char buf[256];
+    char buf[4096];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -165,6 +165,10 @@ static void control_handle_line(const std::string &line)
         control_reply("%s usbenum state=%s setup=%08x\n",
                       ok ? "OK" : "ERR", usbhost_state_name(),
                       usbhost_last_setup());
+    } else if (line == "usbregs") {
+        control_reply("USBREG epsr=%x epc=%x addr=%x otgsc=%08x portsc=%08x sts=%08x intr=%08x\n",
+                      usb.epsr, usb.epcomplete, usb.deviceaddr,
+                      usb.otgsc, usb.portsc, usb.usbsts, usb.usbintr);
     } else if (line == "usbstate") {
         uint32_t dl, cl;
         usbhost_dev_desc(&dl);
@@ -213,8 +217,8 @@ static void control_handle_line(const std::string &line)
         if (!usbhost_bulk_in(data, &n)) {
             control_reply("NONE\n");
         } else {
-            char out[1100];
-            int p = snprintf(out, sizeof(out), "RX %u ", n);
+        char out[3000];
+        int p = snprintf(out, sizeof(out), "RX %u ", n);
             for (uint32_t i = 0; i < n && p < (int)sizeof(out) - 4; i++)
                 p += snprintf(out + p, sizeof(out) - p, "%02x", data[i]);
             control_reply("%s\n", out);
