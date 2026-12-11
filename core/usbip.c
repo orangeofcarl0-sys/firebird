@@ -62,10 +62,28 @@ static uint8_t known_dev[18];
 static uint32_t known_dev_len;
 static uint64_t next_enum_ms;
 
+/* Extra connections while a device is imported: USB/IP tools may ask for
+ * DEVLIST at any time.  Without this they would sit in the listen backlog
+ * until the owner disconnects.  Only DEVLIST is served here; a second
+ * IMPORT is rejected as busy. */
+#define MAX_AUX 2
+struct aux_conn {
+    int fd;
+    uint8_t buf[8];
+    size_t len;
+    uint64_t deadline;
+};
+static struct aux_conn aux[MAX_AUX];
+
 static uint32_t be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint16_t be16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
 static void put32(uint8_t *p, uint32_t v)
@@ -148,9 +166,10 @@ static void usb_device(uint8_t *out)
         const uint8_t *dd = dev_len >= 14 ? dev_desc
                           : known_dev_len >= 14 ? known_dev : NULL;
         if (dd) {
-            out[300] = dd[8]; out[301] = dd[9];   /* idVendor */
-            out[302] = dd[10]; out[303] = dd[11]; /* idProduct */
-            out[304] = dd[12]; out[305] = dd[13]; /* bcdDevice */
+            /* USB/IP 1.1 carries these as big-endian u16. */
+            out[300] = dd[9]; out[301] = dd[8];   /* idVendor */
+            out[302] = dd[11]; out[303] = dd[10]; /* idProduct */
+            out[304] = dd[13]; out[305] = dd[12]; /* bcdDevice */
             out[306] = dd[4]; out[307] = dd[5];
             out[308] = dd[6];
         }
@@ -182,38 +201,43 @@ static uint32_t interface_desc(uint8_t *out)
     return n;
 }
 
+static size_t build_devlist(uint8_t *out)
+{
+    size_t n;
+    out[0] = USBIP_VERSION >> 8; out[1] = USBIP_VERSION;
+    out[2] = OP_REP_DEVLIST >> 8; out[3] = OP_REP_DEVLIST;
+    put32(out + 4, 0);      /* status */
+    put32(out + 8, 1);      /* ndev */
+    n = 12;
+    usb_device(out + n);
+    n += 312;
+    n += interface_desc(out + n);
+    return n;
+}
+
+static size_t build_import(uint8_t *out, uint32_t status)
+{
+    out[0] = USBIP_VERSION >> 8; out[1] = USBIP_VERSION;
+    out[2] = OP_REP_IMPORT >> 8; out[3] = OP_REP_IMPORT;
+    put32(out + 4, status);
+    if (status)
+        return 8;
+    usb_device(out + 8);
+    return 8 + 312;
+}
+
 static void reply_devlist(void)
 {
-    uint8_t hdr[8], dev[312], ifs[64];
-    uint32_t nif;
-    put32(hdr + 0, USBIP_VERSION);
-    put32(hdr + 4, OP_REP_DEVLIST);
-    put32(hdr + 8 - 8 + 4, 0); /* status is at offset 4? fixed below */
-    /* op_common is version(2), code(2), status(4) */
-    hdr[0] = USBIP_VERSION >> 8; hdr[1] = USBIP_VERSION;
-    hdr[2] = OP_REP_DEVLIST >> 8; hdr[3] = OP_REP_DEVLIST;
-    put32(hdr + 4, 0);      /* status */
-    queue_bytes(hdr, 8);
-    {
-        uint8_t ndev[4];
-        put32(ndev, 1);
-        queue_bytes(ndev, 4);
-    }
-    usb_device(dev);
-    queue_bytes(dev, sizeof(dev));
-    nif = interface_desc(ifs);
-    queue_bytes(ifs, nif);
+    uint8_t buf[512];
+    size_t n = build_devlist(buf);
+    queue_bytes(buf, n);
 }
 
 static void reply_import(void)
 {
-    uint8_t hdr[8], dev[312];
-    hdr[0] = USBIP_VERSION >> 8; hdr[1] = USBIP_VERSION;
-    hdr[2] = OP_REP_IMPORT >> 8; hdr[3] = OP_REP_IMPORT;
-    put32(hdr + 4, 0);
-    queue_bytes(hdr, 8);
-    usb_device(dev);
-    queue_bytes(dev, sizeof(dev));
+    uint8_t buf[320];
+    size_t n = build_import(buf, 0);
+    queue_bytes(buf, n);
 }
 
 static uint8_t *string_desc(uint8_t index, uint32_t *len)
@@ -486,12 +510,14 @@ void usbip_start(int port)
     addr.sin_port = htons((uint16_t)port);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
-        listen(listen_fd, 1) < 0) {
+        listen(listen_fd, 4) < 0) {
         close(listen_fd);
         listen_fd = -1;
         return;
     }
     set_nonblock(listen_fd);
+    for (int i = 0; i < MAX_AUX; i++)
+        aux[i].fd = -1;
     fprintf(stderr, "usbip: listening on :%d\n", port);
 }
 
@@ -520,6 +546,11 @@ static void drop_client(void)
 void usbip_stop(void)
 {
     drop_client();
+    for (int i = 0; i < MAX_AUX; i++) {
+        if (aux[i].fd >= 0)
+            close(aux[i].fd);
+        aux[i].fd = -1;
+    }
     if (listen_fd >= 0)
         close(listen_fd);
     listen_fd = -1;
@@ -532,10 +563,87 @@ void usbip_status(char *buf, int len)
              usbhost_state_name());
 }
 
+static void aux_close(struct aux_conn *a)
+{
+    if (a->fd >= 0)
+        close(a->fd);
+    a->fd = -1;
+    a->len = 0;
+}
+
+/* Serve DEVLIST (and reject IMPORT) on extra connections while the device
+ * is imported.  Replies are tiny, so a single send() is enough. */
+static void aux_poll(void)
+{
+    uint64_t now = now_ms();
+
+    if (client_fd >= 0) {
+        for (;;) {
+            int fd = accept(listen_fd, NULL, NULL);
+            int slot = -1;
+            if (fd < 0)
+                break;
+            for (int i = 0; i < MAX_AUX; i++)
+                if (aux[i].fd < 0) {
+                    slot = i;
+                    break;
+                }
+            if (slot < 0) {
+                close(fd);
+                continue;
+            }
+            set_nonblock(fd);
+            aux[slot].fd = fd;
+            aux[slot].len = 0;
+            aux[slot].deadline = now + 3000;
+        }
+    }
+
+    for (int i = 0; i < MAX_AUX; i++) {
+        struct aux_conn *a = &aux[i];
+        if (a->fd < 0)
+            continue;
+        while (a->len < sizeof(a->buf)) {
+            ssize_t n = recv(a->fd, a->buf + a->len, sizeof(a->buf) - a->len, 0);
+            if (n > 0) {
+                a->len += (size_t)n;
+                continue;
+            }
+            if (n == 0) {
+                aux_close(a);
+                break;
+            }
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                break;
+            aux_close(a);
+            break;
+        }
+        if (a->fd < 0)
+            continue;
+        if (a->len >= 8) {
+            uint16_t code = be16(a->buf + 2);
+            if (code == OP_REQ_DEVLIST) {
+                uint8_t out[512];
+                size_t n = build_devlist(out);
+                (void)send(a->fd, out, n, MSG_NOSIGNAL);
+            } else if (code == OP_REQ_IMPORT) {
+                uint8_t out[8];
+                size_t n = build_import(out, 1); /* busy */
+                (void)send(a->fd, out, n, MSG_NOSIGNAL);
+            }
+            aux_close(a);
+        } else if (now > a->deadline) {
+            aux_close(a);
+        }
+    }
+}
+
 void usbip_poll(void)
 {
     if (listen_fd < 0)
         return;
+
+    aux_poll();
 
     if (client_fd < 0) {
         client_fd = accept(listen_fd, NULL, NULL);
