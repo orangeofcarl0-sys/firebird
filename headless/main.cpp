@@ -17,6 +17,7 @@
 #include "core/keypad.h"
 #include "core/lcd.h"
 #include "core/mem.h"
+#include "core/misc.h"
 #include "core/mmu.h"
 #include "core/translate.h"
 #include "core/usb.h"
@@ -251,6 +252,30 @@ static void control_handle_line(const std::string &line)
     } else if (line == "usbattach") {
         usb_host_attach();
         control_reply("OK usbattach\n");
+    } else if (line == "usbipstate") {
+        char st[256];
+        usbip_status(st, sizeof(st));
+        control_reply("USBIP %s\n", st);
+    } else if (line == "pmuinfo") {
+        control_reply("PMU clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d\n",
+                      pmu.clocks, pmu.wake_mask, pmu.disable, pmu.disable2,
+                      pmu.on_irq_enabled ? 1 : 0);
+    } else if (line.rfind("mem ", 0) == 0) {
+        unsigned addr, len;
+        if (sscanf(line.c_str(), "mem %x %u", &addr, &len) == 2 && len <= 256) {
+            uint8_t *p = (uint8_t *)phys_mem_ptr(addr, len);
+            if (!p) {
+                control_reply("ERR mem\n");
+            } else {
+                char out[1200];
+                int n = snprintf(out, sizeof(out), "MEM %08x", addr);
+                for (unsigned i = 0; i < len && n < (int)sizeof(out) - 4; i++)
+                    n += snprintf(out + n, sizeof(out) - n, " %02x", p[i]);
+                control_reply("%s\n", out);
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
     } else if (line == "usbrecv") {
         uint8_t data[2048];
         uint32_t n;

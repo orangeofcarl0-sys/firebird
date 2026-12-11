@@ -364,6 +364,16 @@ void emu_loop(bool reset)
                 break;
             }
 
+            /* ARM WFI wakes on a pending interrupt even when CPSR masks it;
+             * execution resumes after the WFI without taking the exception.
+             * The CX OS powers off with IRQs disabled and relies on this for
+             * the ON-key wake path. */
+            if ((cpu_events & EVENT_WAITING) &&
+                !(cpu_events & (EVENT_FIQ | EVENT_IRQ)) && arm.interrupts) {
+                arm.reg[15] += 4; /* Skip over wait instruction */
+                cpu_events &= ~EVENT_WAITING;
+            }
+
             if (cpu_events & (EVENT_FIQ | EVENT_IRQ)) {
                 // Align PC in case the interrupt occurred immediately after a jump
                 if (arm.cpsr_low28 & 0x20)

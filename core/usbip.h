@@ -11,6 +11,7 @@ extern "C" {
 void usbip_start(int port);
 void usbip_poll(void);
 void usbip_stop(void);
+void usbip_status(char *buf, int len);
 
 #ifdef __cplusplus
 }

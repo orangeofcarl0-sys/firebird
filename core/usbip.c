@@ -52,9 +52,14 @@ static size_t rxlen;
 static uint8_t tx[TX_SIZE];
 static size_t txlen;
 static int imported;
+static int device_attached; /* we drove usb_host_attach + enumeration */
 static struct urb urbs[MAX_URBS];
 static uint8_t dev_desc[64], cfg_desc[512];
 static uint32_t dev_len, cfg_len;
+/* Last successfully enumerated device descriptor, kept across unplug so
+ * DEVLIST/IMPORT can still report the real IDs before re-enumeration. */
+static uint8_t known_dev[18];
+static uint32_t known_dev_len;
 static uint64_t next_enum_ms;
 
 static uint32_t be32(const uint8_t *p)
@@ -139,12 +144,16 @@ static void usb_device(uint8_t *out)
     put32(out + 288, 1);   /* busnum */
     put32(out + 292, 2);   /* devnum */
     put32(out + 296, 2);   /* full speed: 64-byte bulk is valid */
-    if (dev_len >= 14) {
-        out[300] = dev_desc[8]; out[301] = dev_desc[9];   /* idVendor */
-        out[302] = dev_desc[10]; out[303] = dev_desc[11]; /* idProduct */
-        out[304] = dev_desc[12]; out[305] = dev_desc[13]; /* bcdDevice */
-        out[306] = dev_desc[4]; out[307] = dev_desc[5];
-        out[308] = dev_desc[6];
+    {
+        const uint8_t *dd = dev_len >= 14 ? dev_desc
+                          : known_dev_len >= 14 ? known_dev : NULL;
+        if (dd) {
+            out[300] = dd[8]; out[301] = dd[9];   /* idVendor */
+            out[302] = dd[10]; out[303] = dd[11]; /* idProduct */
+            out[304] = dd[12]; out[305] = dd[13]; /* bcdDevice */
+            out[306] = dd[4]; out[307] = dd[5];
+            out[308] = dd[6];
+        }
     }
     out[309] = 1; /* bConfigurationValue */
     out[310] = 1; /* bNumConfigurations */
@@ -381,6 +390,14 @@ static void service_pending(void)
     }
 }
 
+static void start_enumeration(void)
+{
+    dev_len = cfg_len = 0;
+    usbhost_start_enum();
+    device_attached = 1;
+    next_enum_ms = now_ms() + 1000;
+}
+
 static void parse_client(void)
 {
     size_t off = 0;
@@ -394,6 +411,16 @@ static void parse_client(void)
                 off += 8;
             } else if (code == OP_REQ_IMPORT) {
                 if (rxlen - off < 40)
+                    break;
+                if (!device_attached) {
+                    fprintf(stderr, "usbip: imported, attaching device\n");
+                    start_enumeration();
+                }
+                /* Do not acknowledge IMPORT until the emulated OS has
+                 * answered our own enumeration; otherwise the kernel
+                 * starts GET_DESCRIPTOR while dev_desc is still empty and
+                 * fails with -EPROTO. */
+                if (!dev_len)
                     break;
                 reply_import();
                 imported = 1;
@@ -478,6 +505,16 @@ static void drop_client(void)
     for (int i = 0; i < MAX_URBS; i++)
         if (urbs[i].used)
             free_urb(&urbs[i]);
+    if (device_attached) {
+        /* A USB/IP client going away is a real unplug from the emulated
+         * device's point of view: assert B-session end so the OS USB ISR
+         * runs its disconnect path (and, on the CX, powers down). */
+        usb_host_detach();
+        usbhost_reset();
+        device_attached = 0;
+        dev_len = cfg_len = 0;
+        fprintf(stderr, "usbip: client gone, device unplugged (BSEIS)\n");
+    }
 }
 
 void usbip_stop(void)
@@ -486,6 +523,13 @@ void usbip_stop(void)
     if (listen_fd >= 0)
         close(listen_fd);
     listen_fd = -1;
+}
+
+void usbip_status(char *buf, int len)
+{
+    snprintf(buf, len, "client=%d imported=%d attached=%d dev=%u cfg=%u state=%s",
+             client_fd, imported, device_attached, dev_len, cfg_len,
+             usbhost_state_name());
 }
 
 void usbip_poll(void)
@@ -502,8 +546,8 @@ void usbip_poll(void)
         rxlen = txlen = 0;
         memset(urbs, 0, sizeof(urbs));
         fprintf(stderr, "usbip: client connected\n");
-        usbhost_start_enum();
-        next_enum_ms = now_ms() + 1000;
+        /* Attach only on IMPORT: a DEVLIST-only client must not disturb
+         * the running device. */
     }
 
     /* Read whatever the client sent. */
@@ -522,27 +566,41 @@ void usbip_poll(void)
         }
     }
 
-    /* Make sure the emulated device is enumerated before answering. */
-    if (!dev_len) {
+    parse_client();
+
+    /* Keep re-enumerating until the emulated OS answers.  After an unplug
+     * the CX OS may sit powered off until ON is pressed, so this can take
+     * a while; retry once a second. */
+    if (device_attached && !dev_len) {
         if (usbhost_state() == USBHOST_READY) {
             uint32_t n;
             const uint8_t *d = usbhost_dev_desc(&n);
-            dev_len = n; memcpy(dev_desc, d, n);
+            dev_len = n;
+            memcpy(dev_desc, d, n);
+            if (n >= 14) {
+                known_dev_len = n > sizeof(known_dev) ? sizeof(known_dev) : n;
+                memcpy(known_dev, d, known_dev_len);
+            }
             d = usbhost_cfg_desc(&n);
-            cfg_len = n; memcpy(cfg_desc, d, n);
-        } else if (usbhost_state() == USBHOST_ERROR) {
+            cfg_len = n;
+            memcpy(cfg_desc, d, n);
+            fprintf(stderr, "usbip: enumerated dev=%u cfg=%u\n", dev_len, cfg_len);
+        } else if (usbhost_state() == USBHOST_ERROR ||
+                   usbhost_state() == USBHOST_IDLE) {
+            /* ERROR: the OS did not answer in time.  IDLE: an emulator
+             * reset (boot1/boot2/OS startup) reset the USB block after we
+             * attached, so restart the host enumeration. */
             if (now_ms() > next_enum_ms) {
+                fprintf(stderr, "usbip: enumeration not ready (%s), retrying\n",
+                        usbhost_state_name());
                 usbhost_reset();
                 usbhost_start_enum();
                 next_enum_ms = now_ms() + 1000;
             }
-            return;
-        } else {
-            return;
         }
     }
 
-    parse_client();
-    service_pending();
+    if (dev_len)
+        service_pending();
     flush_tx();
 }

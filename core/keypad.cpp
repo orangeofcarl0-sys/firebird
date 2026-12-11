@@ -38,6 +38,13 @@ void keypad_on_pressed() {
         assert(emulate_cx2);
         cpu_reset();
     }
+
+    /* CX PM_off: the OS cuts the power domains and parks in WFI with IRQs
+       disabled; pressing ON is a PMU power-on event that resets the CPU and
+       boots from BOOT1 again (boot1 logs "Wakeup Event: ON").  PMU disable2
+       bit 4 is set exactly in that state (adc_read_channel() uses it too). */
+    if(!emulate_cx2 && (pmu.disable2 & 0x10))
+        cpu_reset();
 }
 
 uint32_t keypad_read(uint32_t addr) {
