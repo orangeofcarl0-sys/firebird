@@ -201,6 +201,45 @@ static void control_handle_line(const std::string &line)
         }
         bool ok = n > 0 && usbhost_bulk_out(data, n);
         control_reply("%s usbsend %u\n", ok ? "OK" : "ERR", n);
+    } else if (line.rfind("usbctl ", 0) == 0) {
+        uint8_t setup[8];
+        const char *hex = line.c_str() + 7;
+        bool ok = strlen(hex) >= 16;
+        for (int i = 0; ok && i < 8; i++) {
+            unsigned v;
+            if (sscanf(hex + i * 2, "%2x", &v) != 1)
+                ok = false;
+            else
+                setup[i] = (uint8_t)v;
+        }
+        if (ok)
+            usbhost_control_setup(setup);
+        control_reply("%s usbctl\n", ok ? "OK" : "ERR");
+    } else if (line.rfind("usbep0out ", 0) == 0) {
+        const char *hex = line.c_str() + 10;
+        uint8_t data[512];
+        uint32_t n = 0;
+        while (hex[0] && hex[1] && n < sizeof(data)) {
+            unsigned v;
+            if (sscanf(hex, "%2x", &v) != 1)
+                break;
+            data[n++] = (uint8_t)v;
+            hex += 2;
+        }
+        bool ok = usbhost_ep0_send_out(data, n);
+        control_reply("%s usbep0out %u\n", ok ? "OK" : "ERR", n);
+    } else if (line == "usbep0read") {
+        uint8_t data[512];
+        uint32_t n;
+        if (!usbhost_ep0_read(data, &n)) {
+            control_reply("NONE\n");
+        } else {
+            char out[3000];
+            int p = snprintf(out, sizeof(out), "EP0 %u ", n);
+            for (uint32_t i = 0; i < n && p < (int)sizeof(out) - 4; i++)
+                p += snprintf(out + p, sizeof(out) - p, "%02x", data[i]);
+            control_reply("%s\n", out);
+        }
     } else if (line == "usbzlp") {
         bool ok = usbhost_bulk_out(nullptr, 0);
         control_reply("%s usbzlp\n", ok ? "OK" : "ERR");

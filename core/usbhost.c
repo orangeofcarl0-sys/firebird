@@ -32,6 +32,8 @@ struct rx_frame {
 };
 static struct rx_frame rxq[RXQ_FRAMES];
 static unsigned rx_head, rx_tail;
+static struct rx_frame ep0q[RXQ_FRAMES];
+static unsigned ep0_head, ep0_tail;
 
 static const char *state_names[] = {
     "idle", "attach", "reset-on", "reset-off", "set-address",
@@ -59,6 +61,7 @@ void usbhost_reset(void)
     dev_desc_len = cfg_desc_len = ep0_tmp_len = 0;
     host_mode = false;
     rx_head = rx_tail = 0;
+    ep0_head = ep0_tail = 0;
     pending_out_len = 0;
     pending_out_valid = false;
 }
@@ -132,10 +135,24 @@ void usbhost_poll(void)
 
 bool usbhost_ep0_in(int ep, const void *buf, uint32_t size)
 {
-    if (ep != 0 || (state != USBHOST_GET_DEV_DESC8 &&
-                    state != USBHOST_GET_DEV_DESC &&
-                    state != USBHOST_GET_CONFIG_DESC))
+    if (ep != 0)
         return false;
+
+    if (state != USBHOST_GET_DEV_DESC8 &&
+        state != USBHOST_GET_DEV_DESC &&
+        state != USBHOST_GET_CONFIG_DESC) {
+        if (!host_mode)
+            return false;
+        unsigned next = (ep0_head + 1) % RXQ_FRAMES;
+        if (next == ep0_tail)
+            ep0_tail = (ep0_tail + 1) % RXQ_FRAMES;
+        if (size > sizeof(ep0q[ep0_head].data))
+            size = sizeof(ep0q[ep0_head].data);
+        memcpy(ep0q[ep0_head].data, buf, size);
+        ep0q[ep0_head].len = size;
+        ep0_head = next;
+        return true;
+    }
 
     if (size > sizeof(ep0_tmp))
         size = sizeof(ep0_tmp);
@@ -250,6 +267,33 @@ bool usbhost_ep0_out(int ep, const void *buf, uint32_t size)
     (void)buf;
     (void)size;
     return false;
+}
+
+bool usbhost_control_setup(const void *setup8)
+{
+    memcpy(last_setup, setup8, 8);
+    usb_receive_setup_packet(0, setup8);
+    return true;
+}
+
+bool usbhost_ep0_send_out(const void *data, uint32_t size)
+{
+    if (!host_mode || !(usb.epsr & 1))
+        return false;
+    if (size > 512)
+        return false;
+    usb_receive_packet(0, data, size);
+    return true;
+}
+
+bool usbhost_ep0_read(uint8_t *buf, uint32_t *size)
+{
+    if (ep0_tail == ep0_head)
+        return false;
+    *size = ep0q[ep0_tail].len;
+    memcpy(buf, ep0q[ep0_tail].data, ep0q[ep0_tail].len);
+    ep0_tail = (ep0_tail + 1) % RXQ_FRAMES;
+    return true;
 }
 
 usbhost_state_t usbhost_state(void)

@@ -34,8 +34,12 @@ void usbhost_poll(void);
 /* Called from usb.c when the device primed an IN endpoint with data. */
 bool usbhost_ep0_in(int ep, const void *buf, uint32_t size);
 bool usbhost_ep_in(int ep, const void *buf, uint32_t size);
-/* Called from usb.c when the host-side data stage is needed (reserved). */
+/* Called from usb.c when the host-side data stage is needed. */
 bool usbhost_ep0_out(int ep, const void *buf, uint32_t size);
+/* Raw control transfers for the host-visible transport (USB/IP). */
+bool usbhost_control_setup(const void *setup8);
+bool usbhost_ep0_send_out(const void *data, uint32_t size);
+bool usbhost_ep0_read(uint8_t *buf, uint32_t *size);
 
 /* Raw bulk endpoint 1 (the only bulk endpoint in the device descriptor). */
 bool usbhost_bulk_out(const void *data, uint32_t size);
