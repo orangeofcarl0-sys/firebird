@@ -173,6 +173,13 @@ struct gui_busy_raii {
     ~gui_busy_raii() { gui_set_busy(false); }
 };
 
+static void usbip_poll_event(int index)
+{
+    if (fb_fidelity.usbip_poll_us)
+        event_repeat(index, fb_fidelity.usbip_poll_us * 27);
+    usbip_poll();
+}
+
 static void emu_reset()
 {
     memset(mem_areas[1].ptr, 0, mem_areas[1].size);
@@ -185,6 +192,10 @@ static void emu_reset()
     sched_reset();
     sched.items[SCHED_THROTTLE].clock = CLOCK_27M;
     sched.items[SCHED_THROTTLE].proc = throttle_interval_event;
+    if (fb_fidelity.usbip_poll_us) {
+        sched.items[SCHED_USBIP].clock = CLOCK_27M;
+        sched.items[SCHED_USBIP].proc = usbip_poll_event;
+    }
 
     memory_reset();
 }
@@ -234,6 +245,10 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
 
         sched.items[SCHED_THROTTLE].clock = CLOCK_27M;
         sched.items[SCHED_THROTTLE].proc = throttle_interval_event;
+        if (fb_fidelity.usbip_poll_us) {
+            sched.items[SCHED_USBIP].clock = CLOCK_27M;
+            sched.items[SCHED_USBIP].proc = usbip_poll_event;
+        }
 
         // TODO: Max length
         path_boot1 = std::string(snapshot.header.path_boot1);
