@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "gif.h"
 #include "interrupt.h"
 #include "schedule.h"
@@ -331,6 +332,7 @@ static void lcd_event(int index) {
     // for now, assuming vcomp occurs at same time UPBASE is loaded
     lcd.framebuffer = lcd.upbase;
     lcd.int_status |= 0xC;
+    fidelity_trace("lcd_frame", "upbase=%08x control=%08x", lcd.framebuffer, lcd.control);
     int_set(INT_LCD, lcd.int_status & lcd.int_mask);
 
     gif_new_frame();
@@ -393,6 +395,9 @@ uint32_t lcd_read_word(uint32_t addr) {
 
 void lcd_write_word(uint32_t addr, uint32_t value) {
     uint32_t offset = addr & 0xFFF;
+    if (offset == 0x010 || offset == 0x014 ||
+        offset == 0x018 || offset == 0x01C || offset == 0x028)
+        fidelity_trace("lcd_reg", "off=%03x value=%08x", offset, value);
     if (getenv("FB_LCD_LOG") && (offset == 0x18 || offset == 0x1C))
         fprintf(stderr, "LCD reg[%03x]=%08x pc=%08x\n",
                 offset, value, arm.reg[15]);

@@ -21,6 +21,7 @@ fidelity_config_t fb_fidelity;
 static int fidelity_initialized;
 static FILE *fidelity_trace_fp;
 static char fidelity_trace_path[1024];
+static unsigned fidelity_trace_lines;
 
 const char *fidelity_profile_name(fidelity_profile_t profile)
 {
@@ -249,7 +250,8 @@ void fidelity_trace(const char *event, const char *fmt, ...)
     fputs(",\"detail\":", fidelity_trace_fp);
     fidelity_json_string(fidelity_trace_fp, detail);
     fputs("}\n", fidelity_trace_fp);
-    fflush(fidelity_trace_fp);
+    if ((++fidelity_trace_lines & 255) == 0)
+        fflush(fidelity_trace_fp);
 }
 
 void fidelity_snapshot(char *buf, size_t len)

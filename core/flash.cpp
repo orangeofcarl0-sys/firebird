@@ -29,12 +29,15 @@ static uint8_t *nand_data = NULL;
 static void nand_busy_delay(uint32_t delay_us, const char *op) {
     if (!delay_us)
         return;
-    fidelity_trace("nand_busy_start", "op=%s delay_us=%u", op, delay_us);
+    fidelity_trace("nand_busy_start",
+                   "op=%s delay_us=%u row=%x col=%x state=%x",
+                   op, delay_us, nand.nand_row, nand.nand_col, nand.state);
     uint64_t until = fidelity_now_us() + delay_us;
     while (fidelity_now_us() < until) {
         /* spin to model device busy time */
     }
-    fidelity_trace("nand_busy_end", "op=%s", op);
+    fidelity_trace("nand_busy_end", "op=%s row=%x col=%x",
+                   op, nand.nand_row, nand.nand_col);
 }
 
 static const struct nand_metrics chips[] = {
@@ -132,6 +135,8 @@ unknown:
             warn("Unknown NAND command %02X", command);
     }
     //printf("State %02X row %08X column %04X\n", nand.state, nand.nand_row, nand.nand_col);
+    fidelity_trace("nand_cmd", "cmd=%02x state=%02x row=%x col=%x",
+                   command, nand.state, nand.nand_row, nand.nand_col);
 }
 
 void nand_write_address_byte(uint8_t byte) {

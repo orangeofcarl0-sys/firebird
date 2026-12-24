@@ -43,6 +43,7 @@ void usb_reset() {
 
 /* Host attach/detach: B-session valid/invalid, as seen by the OS device ISR. */
 void usb_host_attach() {
+    fidelity_trace("usb_host_attach", "");
     usb.otgsc &= ~0x10;       /* clear B-session end value */
     usb.otgsc |= 0x800;       /* BSV = 1 */
     usb.otgsc &= ~0x100000;   /* clear BSEIS */
@@ -51,6 +52,7 @@ void usb_host_attach() {
 }
 
 void usb_host_detach() {
+    fidelity_trace("usb_host_detach", "");
     usb.otgsc &= ~0x800;      /* B-session no longer valid */
     usb.otgsc |= 0x10;        /* B-session end value */
     usb.otgsc |= 0x100000;    /* BSEIS */
@@ -102,6 +104,8 @@ static void usb_complete(struct usb_qh *qh, uint32_t epbit, uint32_t size) {
     td->flags &= ~0xFF; // clear status bits
     usb.epsr &= ~epbit;
     usb.epcomplete |= epbit;
+    fidelity_trace("usb_td_complete", "epbit=%x size=%u flags=%08x",
+                   epbit, size, qh->overlay.flags);
     if (qh->overlay.flags & 0x8000) { // IOC (interrupt on complete)
         usb.usbsts |= 1;
         usb_int_check();
@@ -109,6 +113,13 @@ static void usb_complete(struct usb_qh *qh, uint32_t epbit, uint32_t size) {
 }
 
 void usb_receive_setup_packet(int endpoint, const void *packet) {
+    const uint8_t *s = (const uint8_t *)packet;
+    fidelity_trace("usb_setup",
+                   "ep=%d bm=%02x req=%02x val=%04x idx=%04x len=%u",
+                   endpoint, s[0], s[1],
+                   (unsigned)(s[2] | (s[3] << 8)),
+                   (unsigned)(s[4] | (s[5] << 8)),
+                   (unsigned)(s[6] | (s[7] << 8)));
     struct usb_qh *qh = (struct usb_qh *)(intptr_t)phys_mem_ptr(usb.eplistaddr + (endpoint * 0x80), 0x30);
     if (!qh)
         error("USB: bad QH");
@@ -123,6 +134,7 @@ void usb_receive_setup_packet(int endpoint, const void *packet) {
 
 void usb_receive_packet(int endpoint, const void *packet, uint32_t size) {
     if (!(usb.epsr & (1 << endpoint))) {
+        fidelity_trace("usb_unprimed_drop", "ep=%d size=%u", endpoint, size);
         printf("USB: can't receive packet, endpoint not primed\n");
         return;
     }
@@ -286,6 +298,7 @@ void usb_write_word(uint32_t addr, uint32_t value) {
             return;
         }
         case 0x1B4: // EPFLUSH
+            fidelity_trace("usb_epflush", "value=%08x", value);
             usb.epsr &= ~value;
             // anything else that needs to be done? :/
             return;

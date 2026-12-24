@@ -139,6 +139,9 @@ static void queue_ret(uint32_t command, uint32_t seq, uint32_t devid,
                       uint32_t dir, uint32_t ep, int32_t status,
                       const uint8_t *data, uint32_t len)
 {
+    fidelity_trace("usbip_ret",
+                   "cmd=%u seq=%u dir=%u ep=%u status=%d len=%u",
+                   command, seq, dir, ep, status, len);
     uint8_t h[48];
     memset(h, 0, sizeof(h));
     put32(h + 0, command);
@@ -362,6 +365,11 @@ static void submit_urb(uint32_t seq, uint32_t devid, uint32_t dir,
     }
     u->seq = seq; u->devid = devid; u->dir = dir; u->ep = ep; u->len = buflen;
     memcpy(u->setup, setup, 8);
+    fidelity_trace("usbip_submit",
+                   "seq=%u dir=%u ep=%u len=%u setup=%02x%02x%02x%02x%02x%02x%02x%02x",
+                   seq, dir, ep, buflen,
+                   setup[0], setup[1], setup[2], setup[3],
+                   setup[4], setup[5], setup[6], setup[7]);
 
     if (ep == 0) {
         handle_control(u);
