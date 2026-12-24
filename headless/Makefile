@@ -43,7 +43,7 @@ LIBS := -lz
 
 CSOURCES   += ../core/armsnippets_loader.c ../core/casplus.c ../core/des.c ../core/disasm.c ../core/gdbstub.c \
               ../core/interrupt.c ../core/lcd.c ../core/link.c ../core/mem.c ../core/misc.c \
-              ../core/mmu.c ../core/schedule.c ../core/serial.c ../core/sha256.c ../core/usb.c ../core/usbhost.c ../core/usbip.c ../core/usblink.c \
+              ../core/mmu.c ../core/schedule.c ../core/serial.c ../core/sha256.c ../core/fidelity.c ../core/usb.c ../core/usbhost.c ../core/usbip.c ../core/usblink.c \
               ../core/os/os-linux.c
 
 CPPSOURCES += ../core/arm_interpreter.cpp ../core/coproc.cpp ../core/cpu.cpp ../core/debug.cpp ../core/emu.cpp \

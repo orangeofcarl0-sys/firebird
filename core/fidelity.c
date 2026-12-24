@@ -1,0 +1,236 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
+
+#include "fidelity.h"
+
+fidelity_config_t fb_fidelity;
+
+static int fidelity_initialized;
+static FILE *fidelity_trace_fp;
+static char fidelity_trace_path[1024];
+
+const char *fidelity_profile_name(fidelity_profile_t profile)
+{
+    switch (profile) {
+        case FIDELITY_PROFILE_REAL31: return "real31";
+        case FIDELITY_PROFILE_REAL45: return "real45";
+        case FIDELITY_PROFILE_IDEAL:
+        default: return "ideal";
+    }
+}
+
+static uint64_t fidelity_now_us(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER freq, now;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    if (freq.QuadPart <= 0)
+        return 0;
+    return (uint64_t)((now.QuadPart * 1000000ULL) / (uint64_t)freq.QuadPart);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000000ULL + (uint64_t)(ts.tv_nsec / 1000);
+#endif
+}
+
+static uint32_t fidelity_env_u32(const char *name, uint32_t fallback)
+{
+    const char *s = getenv(name);
+    if (!s || !*s)
+        return fallback;
+    char *end = NULL;
+    unsigned long v = strtoul(s, &end, 0);
+    if (end == s || (end && *end != '\0'))
+        return fallback;
+    return (uint32_t)v;
+}
+
+static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t profile)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->profile = profile;
+
+    switch (profile) {
+        case FIDELITY_PROFILE_REAL31:
+            /* p50 values measured on official 3.10.392 (Classic Clickpad). */
+            cfg->usb_echo_rtt_us = 3300;
+            cfg->usb_chunk_rtt_us = 2400;
+            /* Initial calibration points; refined once models are wired. */
+            cfg->nand_commit_delay_us = 89000;
+            cfg->nand_erase_delay_us = 166000;
+            break;
+        case FIDELITY_PROFILE_REAL45:
+            /* Share real31 hardware baseline until 4.5-specific timing is
+             * measured; 4.5 port overhead can be layered here later. */
+            cfg->usb_echo_rtt_us = 3300;
+            cfg->usb_chunk_rtt_us = 2400;
+            cfg->nand_commit_delay_us = 89000;
+            cfg->nand_erase_delay_us = 166000;
+            break;
+        case FIDELITY_PROFILE_IDEAL:
+        default:
+            /* Zero delays = upstream Firebird behaviour. */
+            break;
+    }
+}
+
+static fidelity_profile_t fidelity_parse_profile(const char *s)
+{
+    if (!s || !*s || strcmp(s, "ideal") == 0)
+        return FIDELITY_PROFILE_IDEAL;
+    if (strcmp(s, "real31") == 0)
+        return FIDELITY_PROFILE_REAL31;
+    if (strcmp(s, "real45") == 0)
+        return FIDELITY_PROFILE_REAL45;
+    fprintf(stderr, "fidelity: unknown profile '%s', using ideal\n", s);
+    return FIDELITY_PROFILE_IDEAL;
+}
+
+void fidelity_close_trace(void)
+{
+    if (fidelity_trace_fp) {
+        fclose(fidelity_trace_fp);
+        fidelity_trace_fp = NULL;
+    }
+}
+
+void fidelity_init(void)
+{
+    if (fidelity_initialized)
+        return;
+    fidelity_initialized = 1;
+
+    fidelity_profile_t profile =
+        fidelity_parse_profile(getenv("FB_FIDELITY_PROFILE"));
+    fidelity_apply_profile(&fb_fidelity, profile);
+
+    /* Per-knob env overrides for experiments without rebuilding. */
+    fb_fidelity.usb_prime_delay_us = fidelity_env_u32(
+        "FB_FIDELITY_USB_PRIME_US", fb_fidelity.usb_prime_delay_us);
+    fb_fidelity.usb_complete_delay_us = fidelity_env_u32(
+        "FB_FIDELITY_USB_COMPLETE_US", fb_fidelity.usb_complete_delay_us);
+    fb_fidelity.usb_echo_rtt_us = fidelity_env_u32(
+        "FB_FIDELITY_USB_ECHO_RTT_US", fb_fidelity.usb_echo_rtt_us);
+    fb_fidelity.usb_chunk_rtt_us = fidelity_env_u32(
+        "FB_FIDELITY_USB_CHUNK_RTT_US", fb_fidelity.usb_chunk_rtt_us);
+    fb_fidelity.usb_urb_timeout_ms = fidelity_env_u32(
+        "FB_FIDELITY_USB_URB_TIMEOUT_MS", fb_fidelity.usb_urb_timeout_ms);
+    fb_fidelity.nand_commit_delay_us = fidelity_env_u32(
+        "FB_FIDELITY_NAND_COMMIT_US", fb_fidelity.nand_commit_delay_us);
+    fb_fidelity.nand_erase_delay_us = fidelity_env_u32(
+        "FB_FIDELITY_NAND_ERASE_US", fb_fidelity.nand_erase_delay_us);
+    fb_fidelity.nand_gc_pause_us = fidelity_env_u32(
+        "FB_FIDELITY_NAND_GC_US", fb_fidelity.nand_gc_pause_us);
+    fb_fidelity.nand_low_free_bytes = fidelity_env_u32(
+        "FB_FIDELITY_NAND_LOW_FREE_BYTES", fb_fidelity.nand_low_free_bytes);
+    fb_fidelity.lcd_scanline_us = fidelity_env_u32(
+        "FB_FIDELITY_LCD_SCANLINE_US", fb_fidelity.lcd_scanline_us);
+    fb_fidelity.uncached_access_ns = fidelity_env_u32(
+        "FB_FIDELITY_UNCACHED_NS", fb_fidelity.uncached_access_ns);
+    fb_fidelity.apd_timeout_ms = fidelity_env_u32(
+        "FB_FIDELITY_APD_TIMEOUT_MS", fb_fidelity.apd_timeout_ms);
+
+    const char *trace_path = getenv("FB_FIDELITY_TRACE");
+    if (trace_path && *trace_path) {
+        snprintf(fidelity_trace_path, sizeof(fidelity_trace_path), "%s",
+                 trace_path);
+        fidelity_trace_fp = fopen(fidelity_trace_path, "w");
+        if (!fidelity_trace_fp)
+            fprintf(stderr, "fidelity: cannot open trace '%s'\n",
+                    fidelity_trace_path);
+    }
+}
+
+void fidelity_reload(void)
+{
+    fidelity_close_trace();
+    fidelity_initialized = 0;
+    memset(&fb_fidelity, 0, sizeof(fb_fidelity));
+    fidelity_init();
+}
+
+static void fidelity_json_string(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        switch (c) {
+            case '"': fputs("\\\"", f); break;
+            case '\\': fputs("\\\\", f); break;
+            case '\n': fputs("\\n", f); break;
+            case '\r': fputs("\\r", f); break;
+            case '\t': fputs("\\t", f); break;
+            default:
+                if (c < 0x20)
+                    fprintf(f, "\\u%04x", c);
+                else
+                    fputc(c, f);
+                break;
+        }
+    }
+    fputc('"', f);
+}
+
+void fidelity_trace(const char *event, const char *fmt, ...)
+{
+    fidelity_init();
+    if (!fidelity_trace_fp)
+        return;
+
+    char detail[512];
+    detail[0] = '\0';
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(detail, sizeof(detail), fmt, ap);
+        va_end(ap);
+    }
+
+    fprintf(fidelity_trace_fp, "{\"t_us\":%llu,\"event\":",
+            (unsigned long long)fidelity_now_us());
+    fidelity_json_string(fidelity_trace_fp, event ? event : "");
+    fputs(",\"detail\":", fidelity_trace_fp);
+    fidelity_json_string(fidelity_trace_fp, detail);
+    fputs("}\n", fidelity_trace_fp);
+    fflush(fidelity_trace_fp);
+}
+
+void fidelity_snapshot(char *buf, size_t len)
+{
+    fidelity_init();
+    if (!buf || !len)
+        return;
+    snprintf(buf, len,
+             "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
+             "usb_chunk_us=%u nand_commit_us=%u nand_erase_us=%u "
+             "nand_gc_us=%u lcd_scanline_us=%u uncached_ns=%u apd_ms=%u "
+             "trace=%s",
+             fidelity_profile_name(fb_fidelity.profile),
+             fb_fidelity.usb_prime_delay_us,
+             fb_fidelity.usb_complete_delay_us,
+             fb_fidelity.usb_echo_rtt_us,
+             fb_fidelity.usb_chunk_rtt_us,
+             fb_fidelity.nand_commit_delay_us,
+             fb_fidelity.nand_erase_delay_us,
+             fb_fidelity.nand_gc_pause_us,
+             fb_fidelity.lcd_scanline_us,
+             fb_fidelity.uncached_access_ns,
+             fb_fidelity.apd_timeout_ms,
+             fidelity_trace_fp ? fidelity_trace_path : "-");
+}

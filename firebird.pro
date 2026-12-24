@@ -185,6 +185,7 @@ SOURCES += $$ASMCODE_IMPL \
     core/schedule.c \
     core/serial.c \
     core/sha256.c \
+    core/fidelity.c \
     core/usb.c \
     core/usb_cx2.cpp \
     core/usblink.c \
@@ -206,6 +207,7 @@ FORMS += \
 HEADERS += \
     apptranslation.h \
     core/fieldparser.h \
+    core/fidelity.h \
     core/usb_cx2.h \
     core/usblink_cx2.h \
     emuthread.h \

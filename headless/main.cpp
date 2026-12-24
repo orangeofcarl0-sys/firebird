@@ -15,6 +15,7 @@
 #include "core/debug.h"
 #include "core/des.h"
 #include "core/emu.h"
+#include "core/fidelity.h"
 #include "core/flash.h"
 #include "core/interrupt.h"
 #include "core/keypad.h"
@@ -278,6 +279,12 @@ static void control_handle_line(const std::string &line)
         char st[256];
         usbip_status(st, sizeof(st));
         control_reply("USBIP %s\n", st);
+    } else if (line == "fidelity" || line == "fidelityreload") {
+        if (line == "fidelityreload")
+            fidelity_reload();
+        char buf[512];
+        fidelity_snapshot(buf, sizeof(buf));
+        control_reply("FIDELITY %s\n", buf);
     } else if (line == "pmuinfo") {
         control_reply("PMU clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d\n",
                       pmu.clocks, pmu.wake_mask, pmu.disable, pmu.disable2,
@@ -834,6 +841,8 @@ int main(int argc, char *argv[])
 		}
 		fclose(f);
 	}
+
+	fidelity_init();
 
 	if(!emu_start(port_gdb, 0, snapshot))
 		return 1;

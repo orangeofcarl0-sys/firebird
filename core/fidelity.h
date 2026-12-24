@@ -1,0 +1,70 @@
+#ifndef FIDELITY_H
+#define FIDELITY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Hardware-fidelity profiles for the firebird-hw fork.
+ *
+ * FIDELITY_IDEAL is the default and preserves upstream firebird behaviour.
+ * FIDELITY_REAL31 is calibrated against real TI-Nspire CAS Classic hardware
+ * running official OS 3.10.392 / boot2 3.1.131 (measurements recorded in
+ * refs/os_re/analysis/REAL_HW_BASELINE_31_2026-12-24.md).
+ *
+ * Model wiring is intentionally layered: this module owns profile values,
+ * env overrides and event tracing; subsystem models (USB, NAND, LCD, PMU)
+ * read fb_fidelity and call fidelity_trace() once wired.
+ */
+typedef enum {
+    FIDELITY_PROFILE_IDEAL = 0,
+    FIDELITY_PROFILE_REAL31 = 1,
+    FIDELITY_PROFILE_REAL45 = 2,
+} fidelity_profile_t;
+
+typedef struct fidelity_config {
+    fidelity_profile_t profile;
+
+    /* USB controller / host-visible timing (microseconds). */
+    uint32_t usb_prime_delay_us;
+    uint32_t usb_complete_delay_us;
+    uint32_t usb_echo_rtt_us;       /* real31 baseline p50: 3300 us */
+    uint32_t usb_chunk_rtt_us;      /* real31 PUT 252B chunk p50: 2400 us */
+    uint32_t usb_urb_timeout_ms;    /* host-side URB timeout model */
+
+    /* NAND / FlashFX timing (microseconds). */
+    uint32_t nand_commit_delay_us;  /* real31 28KB commit wait: ~89000 us */
+    uint32_t nand_erase_delay_us;   /* real31 small DELETE: ~166000 us */
+    uint32_t nand_gc_pause_us;
+    uint32_t nand_low_free_bytes;
+
+    /* Display / memory subsystem timing. */
+    uint32_t lcd_scanline_us;
+    uint32_t uncached_access_ns;
+
+    /* Power / APD. */
+    uint32_t apd_timeout_ms;
+} fidelity_config_t;
+
+extern fidelity_config_t fb_fidelity;
+
+void fidelity_init(void);
+void fidelity_reload(void);
+void fidelity_close_trace(void);
+
+const char *fidelity_profile_name(fidelity_profile_t profile);
+
+/* Append a JSONL event if FB_FIDELITY_TRACE is configured. */
+void fidelity_trace(const char *event, const char *fmt, ...);
+
+/* Human-readable one-line snapshot for headless diagnostics. */
+void fidelity_snapshot(char *buf, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
