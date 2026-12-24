@@ -242,12 +242,21 @@ void usb_write_word(uint32_t addr, uint32_t value) {
         case 0x1B0: { // EPPRIME
             fidelity_trace("usb_epprime", "value=%08x", value);
             int ep;
+            static uint64_t usb_rx_prime_count;
             for (ep = 0; ep < 4; ep++) {
                 if (value & (1 << ep)) {
                     //printf("Priming endpoint %d for receive\n", ep);
                     struct usb_qh *qh = (struct usb_qh *)(intptr_t)phys_mem_ptr(usb.eplistaddr + (ep * 0x80), 0x30);
                     if (!qh)
                         error("USB: bad QH");
+                    if (ep == 1 && fb_fidelity.usb_prime_drop_after &&
+                        ++usb_rx_prime_count >
+                            fb_fidelity.usb_prime_drop_after) {
+                        fidelity_trace("usb_prime_dropped",
+                                       "ep=%d count=%llu", ep,
+                                       (unsigned long long)usb_rx_prime_count);
+                        continue;
+                    }
                     usb_prime(qh, 1 << ep);
 
                     usblink_complete_send(ep);

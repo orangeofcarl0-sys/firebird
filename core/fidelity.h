@@ -35,6 +35,7 @@ typedef struct fidelity_config {
     uint32_t usb_chunk_rtt_us;      /* real31 PUT 252B chunk p50: 2400 us */
     uint32_t usb_urb_timeout_ms;    /* bulk OUT wait-for-prime timeout model */
     uint32_t usb_out_backpressure;  /* hold bulk OUT until endpoint primed */
+    uint32_t usb_prime_drop_after;  /* fault injection: drop EP1 prime after N */
 
     /* NAND / FlashFX timing (microseconds). */
     uint32_t nand_page_program_us;  /* per PAGEPROG operation */
