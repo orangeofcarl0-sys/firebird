@@ -10,6 +10,7 @@ extern "C" {
 
 void usbip_start(int port);
 void usbip_poll(void);
+void usbip_notify_prime(void);
 void usbip_stop(void);
 void usbip_status(char *buf, int len);
 

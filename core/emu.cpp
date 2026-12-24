@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "translate.h"
 #include "debug.h"
 #include "mmu.h"
@@ -200,6 +201,7 @@ bool snapshot_write(emu_snapshot *snapshot, const void *src, int size)
 
 bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapshot_file)
 {
+    fidelity_init();
     gui_busy_raii gui_busy;
 
     if(snapshot_file)

@@ -32,7 +32,7 @@ const char *fidelity_profile_name(fidelity_profile_t profile)
     }
 }
 
-static uint64_t fidelity_now_us(void)
+uint64_t fidelity_now_us(void)
 {
 #ifdef _WIN32
     LARGE_INTEGER freq, now;
@@ -71,17 +71,22 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             /* p50 values measured on official 3.10.392 (Classic Clickpad). */
             cfg->usb_echo_rtt_us = 3300;
             cfg->usb_chunk_rtt_us = 2400;
-            /* Initial calibration points; refined once models are wired. */
-            cfg->nand_commit_delay_us = 89000;
-            cfg->nand_erase_delay_us = 166000;
+            cfg->usb_urb_timeout_ms = 30000;
+            cfg->usb_out_backpressure = 1;
+            /* Initial NAND timing estimates; tune against real 3.1 commit/
+             * delete measurements with FB_FIDELITY_NAND_* overrides. */
+            cfg->nand_page_program_us = 1000;
+            cfg->nand_block_erase_us = 2000;
             break;
         case FIDELITY_PROFILE_REAL45:
             /* Share real31 hardware baseline until 4.5-specific timing is
              * measured; 4.5 port overhead can be layered here later. */
             cfg->usb_echo_rtt_us = 3300;
             cfg->usb_chunk_rtt_us = 2400;
-            cfg->nand_commit_delay_us = 89000;
-            cfg->nand_erase_delay_us = 166000;
+            cfg->usb_urb_timeout_ms = 30000;
+            cfg->usb_out_backpressure = 1;
+            cfg->nand_page_program_us = 1000;
+            cfg->nand_block_erase_us = 2000;
             break;
         case FIDELITY_PROFILE_IDEAL:
         default:
@@ -131,10 +136,12 @@ void fidelity_init(void)
         "FB_FIDELITY_USB_CHUNK_RTT_US", fb_fidelity.usb_chunk_rtt_us);
     fb_fidelity.usb_urb_timeout_ms = fidelity_env_u32(
         "FB_FIDELITY_USB_URB_TIMEOUT_MS", fb_fidelity.usb_urb_timeout_ms);
-    fb_fidelity.nand_commit_delay_us = fidelity_env_u32(
-        "FB_FIDELITY_NAND_COMMIT_US", fb_fidelity.nand_commit_delay_us);
-    fb_fidelity.nand_erase_delay_us = fidelity_env_u32(
-        "FB_FIDELITY_NAND_ERASE_US", fb_fidelity.nand_erase_delay_us);
+    fb_fidelity.usb_out_backpressure = fidelity_env_u32(
+        "FB_FIDELITY_USB_OUT_BACKPRESSURE", fb_fidelity.usb_out_backpressure);
+    fb_fidelity.nand_page_program_us = fidelity_env_u32(
+        "FB_FIDELITY_NAND_PAGE_PROGRAM_US", fb_fidelity.nand_page_program_us);
+    fb_fidelity.nand_block_erase_us = fidelity_env_u32(
+        "FB_FIDELITY_NAND_ERASE_US", fb_fidelity.nand_block_erase_us);
     fb_fidelity.nand_gc_pause_us = fidelity_env_u32(
         "FB_FIDELITY_NAND_GC_US", fb_fidelity.nand_gc_pause_us);
     fb_fidelity.nand_low_free_bytes = fidelity_env_u32(
@@ -218,16 +225,18 @@ void fidelity_snapshot(char *buf, size_t len)
         return;
     snprintf(buf, len,
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
-             "usb_chunk_us=%u nand_commit_us=%u nand_erase_us=%u "
-             "nand_gc_us=%u lcd_scanline_us=%u uncached_ns=%u apd_ms=%u "
-             "trace=%s",
+             "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
+             "nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
+             "lcd_scanline_us=%u uncached_ns=%u apd_ms=%u trace=%s",
              fidelity_profile_name(fb_fidelity.profile),
              fb_fidelity.usb_prime_delay_us,
              fb_fidelity.usb_complete_delay_us,
              fb_fidelity.usb_echo_rtt_us,
              fb_fidelity.usb_chunk_rtt_us,
-             fb_fidelity.nand_commit_delay_us,
-             fb_fidelity.nand_erase_delay_us,
+             fb_fidelity.usb_urb_timeout_ms,
+             fb_fidelity.usb_out_backpressure,
+             fb_fidelity.nand_page_program_us,
+             fb_fidelity.nand_block_erase_us,
              fb_fidelity.nand_gc_pause_us,
              fb_fidelity.lcd_scanline_us,
              fb_fidelity.uncached_access_ns,
