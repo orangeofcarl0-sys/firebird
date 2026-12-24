@@ -138,6 +138,9 @@ void fidelity_init(void)
         "FB_FIDELITY_USB_URB_TIMEOUT_MS", fb_fidelity.usb_urb_timeout_ms);
     fb_fidelity.usb_out_backpressure = fidelity_env_u32(
         "FB_FIDELITY_USB_OUT_BACKPRESSURE", fb_fidelity.usb_out_backpressure);
+    fb_fidelity.usb_prime_drop_after = fidelity_env_u32(
+        "FB_FIDELITY_USB_DROP_PRIME_AFTER",
+        fb_fidelity.usb_prime_drop_after);
     fb_fidelity.nand_page_program_us = fidelity_env_u32(
         "FB_FIDELITY_NAND_PAGE_PROGRAM_US", fb_fidelity.nand_page_program_us);
     fb_fidelity.nand_block_erase_us = fidelity_env_u32(
@@ -226,7 +229,7 @@ void fidelity_snapshot(char *buf, size_t len)
     snprintf(buf, len,
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
              "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
-             "nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
+             "usb_drop_prime_after=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
              "lcd_scanline_us=%u uncached_ns=%u apd_ms=%u trace=%s",
              fidelity_profile_name(fb_fidelity.profile),
              fb_fidelity.usb_prime_delay_us,
@@ -235,6 +238,7 @@ void fidelity_snapshot(char *buf, size_t len)
              fb_fidelity.usb_chunk_rtt_us,
              fb_fidelity.usb_urb_timeout_ms,
              fb_fidelity.usb_out_backpressure,
+             fb_fidelity.usb_prime_drop_after,
              fb_fidelity.nand_page_program_us,
              fb_fidelity.nand_block_erase_us,
              fb_fidelity.nand_gc_pause_us,
