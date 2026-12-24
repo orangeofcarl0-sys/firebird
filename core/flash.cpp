@@ -11,31 +11,30 @@
 #include "fieldparser.h"
 #include "flash.h"
 #include "mem.h"
+#include "schedule.h"
 #include "cpu.h"
 #include "os/os.h"
 
 nand_state nand;
 static uint8_t *nand_data = NULL;
 
-/* Model NAND program/erase latency.
- *
- * First implementation blocks on the emulator CPU thread instead of exposing
- * READY/BUSY through the status register: returning busy status during early
- * boot broke the nand_clean45_samples_v3_after image (boot2 data abort),
- * while the status-polling model will need separate calibration against the
- * real 3.1/4.5 boot code. Blocking preserves software ordering and default
- * ideal profile (delay 0) is a no-op.
- */
+/* Model NAND program/erase latency as consumed guest CPU cycles, not
+ * wall-clock sleep, so scheduling/timers see the delay deterministically
+ * regardless of headless turbo/throttle mode. */
 static void nand_busy_delay(uint32_t delay_us, const char *op) {
     if (!delay_us)
         return;
+    uint64_t cpu_rate = sched.clock_rates[CLOCK_CPU];
+    if (!cpu_rate)
+        cpu_rate = 120000000ULL;
+    uint64_t cycles = (uint64_t)delay_us * cpu_rate / 1000000ULL;
+    if (cycles > 0x7fffffffULL)
+        cycles = 0x7fffffffULL;
     fidelity_trace("nand_busy_start",
-                   "op=%s delay_us=%u row=%x col=%x state=%x",
-                   op, delay_us, nand.nand_row, nand.nand_col, nand.state);
-    uint64_t until = fidelity_now_us() + delay_us;
-    while (fidelity_now_us() < until) {
-        /* spin to model device busy time */
-    }
+                   "op=%s delay_us=%u cycles=%llu row=%x col=%x state=%x",
+                   op, delay_us, (unsigned long long)cycles,
+                   nand.nand_row, nand.nand_col, nand.state);
+    cycle_count_delta += (int)cycles;
     fidelity_trace("nand_busy_end", "op=%s row=%x col=%x",
                    op, nand.nand_row, nand.nand_col);
 }

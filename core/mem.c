@@ -18,6 +18,7 @@
 #include "usb.h"
 #include "casplus.h"
 #include "mem.h"
+#include "schedule.h"
 #include "debug.h"
 #include "translate.h"
 #include "usb_cx2.h"
@@ -118,12 +119,20 @@ static int fidelity_uncached_access(uint32_t addr) {
     if (!fb_fidelity.uncached_access_ns ||
         addr < fb_fidelity.uncached_lo || addr >= fb_fidelity.uncached_hi)
         return 0;
-    static uint64_t pending_ns;
-    pending_ns += fb_fidelity.uncached_access_ns;
-    if (pending_ns >= 1000000ULL) {
-        uint32_t us = (uint32_t)(pending_ns / 1000ULL);
-        pending_ns -= (uint64_t)us * 1000ULL;
-        fidelity_delay_us(us);
+    /* Consume guest virtual cycles instead of sleeping wall-clock time so
+     * the penalty participates in scheduling/timers like real wait states. */
+    static uint64_t pending_q8; /* cycles * 256 */
+    uint64_t cpu_rate = sched.clock_rates[CLOCK_CPU];
+    if (!cpu_rate)
+        cpu_rate = 120000000ULL;
+    pending_q8 += (uint64_t)fb_fidelity.uncached_access_ns *
+                  cpu_rate * 256ULL / 1000000000ULL;
+    uint64_t cycles = pending_q8 >> 8;
+    if (cycles) {
+        pending_q8 -= cycles << 8;
+        if (cycles > 0x7fffffffULL)
+            cycles = 0x7fffffffULL;
+        cycle_count_delta += (int)cycles;
     }
     return 1;
 }
