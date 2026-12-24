@@ -92,6 +92,8 @@ static void usb_prime(struct usb_qh *qh, uint32_t epbit) {
     usb.epsr |= epbit;
 }
 
+static uint64_t usb_td_error_count;
+
 static void usb_complete(struct usb_qh *qh, uint32_t epbit, uint32_t size) {
     uint32_t tda = qh->current_td;
     if (tda & 0x1F)
@@ -100,12 +102,32 @@ static void usb_complete(struct usb_qh *qh, uint32_t epbit, uint32_t size) {
     if (!td)
         error("USB: bad TD");
 
-    td->flags -= size << 16;
+    uint32_t err_flags = 0;
+    if (epbit == 2 && fb_fidelity.usb_td_error_after &&
+        ++usb_td_error_count > fb_fidelity.usb_td_error_after) {
+        err_flags = (fb_fidelity.usb_td_error_flags
+                        ? fb_fidelity.usb_td_error_flags : 0x40) & 0xFF;
+    }
     td->flags &= ~0xFF; // clear status bits
+    if (err_flags) {
+        /* Fault injection: halt the dTD with error status instead of a
+         * normal completion; total-bytes is left unchanged. */
+        td->flags |= err_flags;
+        fidelity_trace("usb_td_error",
+                       "epbit=%x size=%u flags=%08x err=%02x count=%llu",
+                       epbit, size, qh->overlay.flags, err_flags,
+                       (unsigned long long)usb_td_error_count);
+    } else {
+        td->flags -= size << 16;
+        fidelity_trace("usb_td_complete", "epbit=%x size=%u flags=%08x",
+                       epbit, size, qh->overlay.flags);
+    }
     usb.epsr &= ~epbit;
     usb.epcomplete |= epbit;
-    fidelity_trace("usb_td_complete", "epbit=%x size=%u flags=%08x",
-                   epbit, size, qh->overlay.flags);
+    if (err_flags) {
+        usb.usbsts |= 0x02; /* USB error interrupt status */
+        usb_int_check();
+    }
     if (qh->overlay.flags & 0x8000) { // IOC (interrupt on complete)
         usb.usbsts |= 1;
         usb_int_check();
@@ -132,11 +154,11 @@ void usb_receive_setup_packet(int endpoint, const void *packet) {
     }
 }
 
-void usb_receive_packet(int endpoint, const void *packet, uint32_t size) {
+int usb_receive_packet(int endpoint, const void *packet, uint32_t size) {
     if (!(usb.epsr & (1 << endpoint))) {
         fidelity_trace("usb_unprimed_drop", "ep=%d size=%u", endpoint, size);
         printf("USB: can't receive packet, endpoint not primed\n");
-        return;
+        return -32;
     }
     struct usb_qh *qh = (struct usb_qh *)(intptr_t)phys_mem_ptr(usb.eplistaddr + (endpoint * 0x80), 0x30);
     if (!qh)
@@ -145,7 +167,7 @@ void usb_receive_packet(int endpoint, const void *packet, uint32_t size) {
     //printf("USB: receiving %d, max %d\n", size, maxsize);
     if (size > maxsize) {
         printf("USB: too big\n");
-        return;
+        return -32;
     }
     if (size) {
         // assumes contiguous buffer
@@ -155,6 +177,10 @@ void usb_receive_packet(int endpoint, const void *packet, uint32_t size) {
         memcpy(buf, packet, size);
     }
     usb_complete(qh, 1 << endpoint, size);
+    if (endpoint == 1 && fb_fidelity.usb_td_error_after &&
+        usb_td_error_count > fb_fidelity.usb_td_error_after)
+        return -32;
+    return 0;
 }
 
 /* B0000000 (and B4000000?): USB */

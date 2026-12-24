@@ -228,22 +228,21 @@ bool usbhost_try_send(void)
     return true;
 }
 
-bool usbhost_bulk_out(const void *data, uint32_t size)
+int usbhost_bulk_out(const void *data, uint32_t size)
 {
     if (!host_mode)
-        return false;
+        return -32;
     if (size > sizeof(pending_out))
-        return false;
+        return -32;
     if (usb.epsr & (1 << 1)) {
-        usb_receive_packet(1, data, size);
-        return true;
+        return usb_receive_packet(1, data, size);
     }
     /* Endpoint not primed yet: queue one packet and deliver it on EPPRIME. */
     if (data && size)
         memcpy(pending_out, data, size);
     pending_out_len = size;
     pending_out_valid = true;
-    return true;
+    return 0;
 }
 
 bool usbhost_bulk_in(uint8_t *buf, uint32_t *size)
@@ -282,8 +281,7 @@ bool usbhost_ep0_send_out(const void *data, uint32_t size)
         return false;
     if (size > 2048)
         return false;
-    usb_receive_packet(0, data, size);
-    return true;
+    return usb_receive_packet(0, data, size) == 0;
 }
 
 bool usbhost_ep0_read(uint8_t *buf, uint32_t *size)
