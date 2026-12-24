@@ -74,6 +74,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->usb_chunk_rtt_us = 2400;
             cfg->usb_urb_timeout_ms = 30000;
             cfg->usb_out_backpressure = 1;
+            cfg->usbip_poll_us = 1000;
             /* Calibrated against real 3.1 PUT/GET/DELETE measurements
              * (RUN 2026-12-24); tune with FB_FIDELITY_NAND_* overrides.
              * Read delay default 0: READ0 is issued very frequently during
@@ -89,6 +90,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->usb_chunk_rtt_us = 2400;
             cfg->usb_urb_timeout_ms = 30000;
             cfg->usb_out_backpressure = 1;
+            cfg->usbip_poll_us = 1000;
             cfg->nand_read_delay_us = 0;
             cfg->nand_page_program_us = 500;
             cfg->nand_block_erase_us = 8000;
@@ -168,6 +170,8 @@ void fidelity_init(void)
     fb_fidelity.usb_prime_drop_after = fidelity_env_u32(
         "FB_FIDELITY_USB_DROP_PRIME_AFTER",
         fb_fidelity.usb_prime_drop_after);
+    fb_fidelity.usbip_poll_us = fidelity_env_u32(
+        "FB_FIDELITY_USBIP_POLL_US", fb_fidelity.usbip_poll_us);
     fb_fidelity.nand_read_delay_us = fidelity_env_u32(
         "FB_FIDELITY_NAND_READ_US", fb_fidelity.nand_read_delay_us);
     fb_fidelity.nand_page_program_us = fidelity_env_u32(
@@ -271,7 +275,7 @@ void fidelity_snapshot(char *buf, size_t len)
     snprintf(buf, len,
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
              "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
-             "usb_drop_prime_after=%u nand_read_us=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
+             "usb_drop_prime_after=%u usbip_poll_us=%u nand_read_us=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
              "lcd_scanline_us=%u uncached_lo=%08x uncached_hi=%08x uncached_ns=%u apd_ms=%u trace=%s",
              fidelity_profile_name(fb_fidelity.profile),
              fb_fidelity.usb_prime_delay_us,
@@ -281,6 +285,7 @@ void fidelity_snapshot(char *buf, size_t len)
              fb_fidelity.usb_urb_timeout_ms,
              fb_fidelity.usb_out_backpressure,
              fb_fidelity.usb_prime_drop_after,
+             fb_fidelity.usbip_poll_us,
              fb_fidelity.nand_read_delay_us,
              fb_fidelity.nand_page_program_us,
              fb_fidelity.nand_block_erase_us,
