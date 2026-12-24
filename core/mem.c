@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "os/os.h"
 #include "interrupt.h"
 #include "misc.h"
@@ -100,6 +101,33 @@ int rdwatch_list(uint32_t *pages, int max) {
     return n;
 }
 
+/* Mark physical read range for fidelity uncached-access delay. */
+void memory_fidelity_setup(void) {
+    if (!fb_fidelity.uncached_access_ns ||
+        fb_fidelity.uncached_hi <= fb_fidelity.uncached_lo)
+        return;
+    uint32_t lo = fb_fidelity.uncached_lo & ~3u;
+    for (uint32_t a = lo; a < fb_fidelity.uncached_hi; a += 4) {
+        uint8_t *p = phys_mem_ptr(a, 4);
+        if (p)
+            RAM_FLAGS(p) |= RF_READ_BREAKPOINT;
+    }
+}
+
+static int fidelity_uncached_access(uint32_t addr) {
+    if (!fb_fidelity.uncached_access_ns ||
+        addr < fb_fidelity.uncached_lo || addr >= fb_fidelity.uncached_hi)
+        return 0;
+    static uint64_t pending_ns;
+    pending_ns += fb_fidelity.uncached_access_ns;
+    if (pending_ns >= 1000000ULL) {
+        uint32_t us = (uint32_t)(pending_ns / 1000ULL);
+        pending_ns -= (uint64_t)us * 1000ULL;
+        fidelity_delay_us(us);
+    }
+    return 1;
+}
+
 SYSVABI void read_action(void *ptr) {
     uint32_t addr = phys_mem_addr(ptr);
     if (rdwatch_active && addr >= rdwatch_lo && addr < rdwatch_hi) {
@@ -113,6 +141,8 @@ SYSVABI void read_action(void *ptr) {
         }
         return;
     }
+    if (fidelity_uncached_access(addr))
+        return;
     if (!gdb_connected)
         emuprintf("Hit read breakpoint at %08x. Entering debugger.\n", addr);
     debugger(DBG_READ_BREAKPOINT, addr);
@@ -619,6 +649,7 @@ bool memory_resume(const emu_snapshot *snapshot)
             && (memory_reset(), true) // To have peripherals register with sched
             && snapshot_read(snapshot, mem_and_flags, MEM_MAXSIZE)
             && memset(mem_and_flags + MEM_MAXSIZE, 0, MEM_MAXSIZE) // Set all flags to 0
+            && (memory_fidelity_setup(), true)
             && misc_resume(snapshot)
             && keypad_resume(snapshot)
             && usb_resume(snapshot)

@@ -278,6 +278,7 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
             emu_cleanup();
             return false;
         }
+        memory_fidelity_setup();
     }
 
     if(debug_on_start)

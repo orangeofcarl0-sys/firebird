@@ -46,7 +46,9 @@ typedef struct fidelity_config {
 
     /* Display / memory subsystem timing. */
     uint32_t lcd_scanline_us;
-    uint32_t uncached_access_ns;
+    uint32_t uncached_lo;          /* physical range [lo, hi) read penalty */
+    uint32_t uncached_hi;
+    uint32_t uncached_access_ns;   /* penalty per read in the range */
 
     /* Power / APD. */
     uint32_t apd_timeout_ms;
@@ -58,6 +60,7 @@ void fidelity_init(void);
 void fidelity_reload(void);
 void fidelity_close_trace(void);
 uint64_t fidelity_now_us(void);
+void fidelity_delay_us(uint32_t us);
 
 const char *fidelity_profile_name(fidelity_profile_t profile);
 
