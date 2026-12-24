@@ -22,6 +22,7 @@ struct mem_area_desc {
 extern struct mem_area_desc mem_areas[5];
 void *phys_mem_ptr(uint32_t addr, uint32_t size);
 uint32_t phys_mem_addr(void *ptr);
+void memory_force_cx(void);
 
 /* Each word of memory has a flag word associated with it. For fast access,
  * flags are located at a constant offset from the memory data itself.
@@ -55,6 +56,13 @@ void bad_write_word(uint32_t addr, uint32_t value);
 
 void SYSVABI write_action(void *ptr) __asm__("write_action");
 void SYSVABI read_action(void *ptr) __asm__("read_action");
+
+/* Optional physical read-page tracker (research; off by default). */
+extern uint32_t rdwatch_lo, rdwatch_hi;
+extern int rdwatch_active;
+void rdwatch_start(uint32_t lo, uint32_t hi);
+void rdwatch_stop(void);
+int rdwatch_list(uint32_t *pages, int max);
 
 uint32_t FASTCALL mmio_read_byte(uint32_t addr) __asm__("mmio_read_byte");
 uint32_t FASTCALL mmio_read_half(uint32_t addr) __asm__("mmio_read_half");

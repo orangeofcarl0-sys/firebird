@@ -60,8 +60,59 @@ uint32_t phys_mem_addr(void *ptr) {
     return -1; // should never happen
 }
 
+/* Physical 4KB-page read tracker used by the font/resource use study. */
+uint32_t rdwatch_lo, rdwatch_hi;
+int rdwatch_active;
+static uint8_t rdwatch_bmp[4096];
+
+void rdwatch_start(uint32_t lo, uint32_t hi) {
+    rdwatch_lo = lo & ~3u;
+    rdwatch_hi = (hi + 3u) & ~3u;
+    memset(rdwatch_bmp, 0, sizeof rdwatch_bmp);
+    rdwatch_active = 1;
+    for (uint32_t a = rdwatch_lo; a < rdwatch_hi; a += 4) {
+        uint8_t *p = phys_mem_ptr(a, 4);
+        if (p) RAM_FLAGS(p) |= RF_READ_BREAKPOINT;
+    }
+}
+
+void rdwatch_stop(void) {
+    if (!rdwatch_active)
+        return;
+    for (uint32_t a = rdwatch_lo; a < rdwatch_hi; a += 4) {
+        uint8_t *p = phys_mem_ptr(a, 4);
+        if (p) RAM_FLAGS(p) &= ~RF_READ_BREAKPOINT;
+    }
+    rdwatch_active = 0;
+}
+
+int rdwatch_list(uint32_t *pages, int max) {
+    int n = 0;
+    if (!rdwatch_active && rdwatch_hi <= rdwatch_lo)
+        return 0;
+    uint32_t np = (rdwatch_hi - rdwatch_lo) >> 12;
+    if (np > sizeof(rdwatch_bmp) * 8)
+        np = sizeof(rdwatch_bmp) * 8;
+    for (uint32_t i = 0; i < np && n < max; i++) {
+        if (rdwatch_bmp[i >> 3] & (1u << (i & 7)))
+            pages[n++] = i;
+    }
+    return n;
+}
+
 SYSVABI void read_action(void *ptr) {
     uint32_t addr = phys_mem_addr(ptr);
+    if (rdwatch_active && addr >= rdwatch_lo && addr < rdwatch_hi) {
+        uint32_t page = (addr - rdwatch_lo) >> 12;
+        rdwatch_bmp[page >> 3] |= (uint8_t)(1u << (page & 7));
+        uint32_t page_pa = rdwatch_lo + (page << 12);
+        uint8_t *p = phys_mem_ptr(page_pa, 0x1000);
+        if (p) {
+            for (uint32_t i = 0; i < 0x1000; i += 4)
+                RAM_FLAGS(p + i) &= ~RF_READ_BREAKPOINT;
+        }
+        return;
+    }
     if (!gdb_connected)
         emuprintf("Hit read breakpoint at %08x. Entering debugger.\n", addr);
     debugger(DBG_READ_BREAKPOINT, addr);
@@ -412,7 +463,7 @@ bool memory_initialize(uint32_t sdram_size)
         apb_set_map(0x0B, pmu_read, pmu_write);
         add_reset_proc(pmu_reset);
         apb_set_map(0x0C, timer_read, timer_write);
-        apb_set_map(0x0D, timer_read, timer_write);
+        apb_set_map(0x0D, timer_compat_read, timer_compat_write);
         add_reset_proc(timer_reset);
         apb_set_map(0x02, serial_read, serial_write);
         add_reset_proc(serial_reset);
@@ -489,6 +540,31 @@ bool memory_initialize(uint32_t sdram_size)
     }
 
     return true;
+}
+
+/* Research hook: switch a non-CX machine to the CX device map at runtime.
+ * Used to test an internally consistent "CX firmware on Classic hardware"
+ * run; callers also set misc_force_cx_board / int_cx_compat / timer compat. */
+void memory_force_cx(void)
+{
+    read_word_map[0x8F >> 2] = memctl_cx_read_word;
+    write_word_map[0x8F >> 2] = memctl_cx_write_word;
+    apb_set_map(0x01, timer_cx_read, timer_cx_write);
+    apb_set_map(0x0C, timer_cx_read, timer_cx_write);
+    apb_set_map(0x0D, timer_cx_read, timer_cx_write);
+    apb_set_map(0x04, spi_cx_read, spi_cx_write);
+    apb_set_map(0x03, fastboot_cx_read, fastboot_cx_write);
+    read_word_map[0xDC >> 2] = int_cx_read_word;
+    write_word_map[0xDC >> 2] = int_cx_write_word;
+    read_word_map[0x80 >> 2] = nand_cx_read_word;
+    read_byte_map[0x80 >> 2] = nand_cx_read_byte;
+    write_word_map[0x80 >> 2] = nand_cx_write_word;
+    write_byte_map[0x80 >> 2] = nand_cx_write_byte;
+    read_word_map[0xB8 >> 2] = sramctl_read_word;
+    write_word_map[0xB8 >> 2] = sramctl_write_word;
+    timer_cx_reset();
+    int_reset();
+    memctl_cx_reset();
 }
 
 void memory_reset()

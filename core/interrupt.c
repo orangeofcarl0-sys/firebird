@@ -207,10 +207,12 @@ void int_cx_write_word(uint32_t addr, uint32_t value) {
     return;
 }
 
+int int_cx_compat = 0;
+
 void int_set(uint32_t int_num, bool on) {
     if (on) intr.active |= 1 << int_num;
     else    intr.active &= ~(1 << int_num);
-    if (!emulate_cx)
+    if (!emulate_cx && !int_cx_compat)
         update();
     else
         update_cx();

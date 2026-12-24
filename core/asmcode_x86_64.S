@@ -211,7 +211,23 @@ read_word_asm: .global read_word_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rwa_miss
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    jnz     rwa_action
     movl    (%rax, %rdi), %eax
+    ret
+rwa_action:
+    push    %rdx
+    push    %rcx
+    mov     %rax, %rdx
+    push    %rdx
+    push    %rdi
+    add     %rdx, %rdi
+    call    read_action
+    pop     %rdi
+    pop     %rdx
+    movl    (%rdx, %rdi), %eax
+    pop     %rcx
+    pop     %rdx
     ret
 rwa_miss:
     push    %rdx
@@ -251,7 +267,23 @@ read_half_asm: .global read_half_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rha_miss
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    jnz     rha_action
     movzwl  (%rax, %rdi), %eax
+    ret
+rha_action:
+    push    %rdx
+    push    %rcx
+    mov     %rax, %rdx
+    push    %rdx
+    push    %rdi
+    add     %rdx, %rdi
+    call    read_action
+    pop     %rdi
+    pop     %rdx
+    movzwl  (%rdx, %rdi), %eax
+    pop     %rcx
+    pop     %rdx
     ret
 rha_miss:
     push    %rdx
@@ -291,7 +323,23 @@ read_byte_asm: .global read_byte_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rba_miss
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    jnz     rba_action
     movzb   (%rax, %rdi), %rax
+    ret
+rba_action:
+    push    %rdx
+    push    %rcx
+    mov     %rax, %rdx
+    push    %rdx
+    push    %rdi
+    add     %rdx, %rdi
+    call    read_action
+    pop     %rdi
+    pop     %rdx
+    movzb   (%rdx, %rdi), %eax
+    pop     %rcx
+    pop     %rdx
     ret
 rba_miss:
     push    %rdx

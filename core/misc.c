@@ -115,11 +115,19 @@ void gpio_reset() {
     gpio.input.w     = 0x00001000071F001F;
     touchpad_gpio_reset();
 }
+static void gpio_update_irq(void) {
+    int active = 0;
+    for (int p = 0; p < 8; p++)
+        active |= gpio.irq_status.b[p];
+    int_set(INT_GPIO, active != 0);
+}
+
 uint32_t gpio_read(uint32_t addr) {
     int port = addr >> 6 & 7;
     switch (addr & 0x3F) {
-        case 0x04: return 0;
-        case 0x08: return 0;
+        case 0x00: return gpio.irq_status.b[port];
+        case 0x04: return gpio.irq_status.b[port];
+        case 0x08: return gpio.irq_enable.b[port];
         case 0x10: return gpio.direction.b[port];
         case 0x14: return gpio.output.b[port];
         case 0x18: return gpio.input.b[port] | gpio.output.b[port];
@@ -130,12 +138,18 @@ uint32_t gpio_read(uint32_t addr) {
     return bad_read_word(addr);
 }
 void gpio_write(uint32_t addr, uint32_t value) {
-    int port = addr >> 6 & 3;
+    int port = addr >> 6 & 7;
     uint32_t change;
     switch (addr & 0x3F) {
-        /* Interrupt handling not implemented */
-        case 0x04: return;
-        case 0x08: return;
+        /* Minimal Classic GPIO interrupt model: +04 is W1C status,
+         * +08 is the per-pin interrupt enable mask. */
+        case 0x04:
+            gpio.irq_status.b[port] &= ~(uint8_t)value;
+            gpio_update_irq();
+            return;
+        case 0x08:
+            gpio.irq_enable.b[port] = (uint8_t)value;
+            return;
         case 0x0C: return;
         case 0x10:
             change = (gpio.direction.b[port] ^ value) << (8*port);
@@ -154,6 +168,27 @@ void gpio_write(uint32_t addr, uint32_t value) {
         case 0x24: gpio.unknown_24.b[port] = value; return;
     }
     bad_write_word(addr, value);
+}
+
+void gpio_set_input_bit(int port, int bit, int value) {
+    if (port < 0 || port >= 8 || bit < 0 || bit >= 8 || (value != 0 && value != 1))
+        return;
+    uint8_t mask = (uint8_t)(1u << bit);
+    uint8_t before = gpio.input.b[port] & mask;
+    if (value)
+        gpio.input.b[port] |= mask;
+    else
+        gpio.input.b[port] &= ~mask;
+    uint8_t after = gpio.input.b[port] & mask;
+    if (before != after) {
+        /* External pin change: latch the status bit and raise INT_GPIO.
+         * (OS GPIO setup writes per-pin masks with plain stores; keep the
+         * injected-edge path independent of those transient bits.) */
+        gpio.irq_status.b[port] |= mask;
+        gpio_update_irq();
+    }
+    if (port == 0 && (mask & 0xA))
+        touchpad_gpio_change();
 }
 
 /* 90010000, 900C0000, 900D0000 */
@@ -409,6 +444,7 @@ void rtc_write(uint32_t addr, uint32_t value) {
 }
 
 /* 900A0000 */
+int misc_force_cx_board = 0;
 uint32_t misc_read(uint32_t addr) {
     struct timerpair *tp = &timer.pairs[((addr - 0x10) >> 3) & 3];
     static const struct { uint32_t hi, lo; } idreg[4] = {
@@ -419,6 +455,8 @@ uint32_t misc_read(uint32_t addr) {
 };
     switch (addr & 0x0FFF) {
         case 0x00: {
+            if (misc_force_cx_board)
+                return 0x101;
             if(emulate_cx2)
                 return 0x202;
             else if(emulate_cx)
@@ -450,11 +488,19 @@ uint32_t misc_read(uint32_t addr) {
     }
     return bad_read_word(addr);
 }
+int misc_ignore_apd_reset = 0;
+
 void misc_write(uint32_t addr, uint32_t value) {
     struct timerpair *tp = &timer.pairs[(addr - 0x10) >> 3 & 3];
     switch (addr & 0x0FFF) {
         case 0x04: return;
-        case 0x08: cpu_events |= EVENT_RESET; return;
+        case 0x08:
+            warn("APD/reset write 0x900A0008=%08x at PC=%08x%s\n",
+                 value, arm.reg[15],
+                 misc_ignore_apd_reset ? " (ignored)" : "");
+            if (!misc_ignore_apd_reset)
+                cpu_events |= EVENT_RESET;
+            return;
         case 0x10: case 0x18: case 0x20:
             if (emulate_cx) break;
             tp->int_status &= ~value;
@@ -645,6 +691,17 @@ void timer_cx_reset() {
     sched.items[SCHED_TIMERS].proc = timer_cx_event;
 }
 
+int timer_cx_compat = 0;
+uint32_t timer_compat_read(uint32_t addr) {
+    return timer_cx_compat ? timer_cx_read(addr) : timer_read(addr);
+}
+void timer_compat_write(uint32_t addr, uint32_t value) {
+    if (timer_cx_compat)
+        timer_cx_write(addr, value);
+    else
+        timer_write(addr, value);
+}
+
 /* 900F0000 */
 hdq1w_state hdq1w;
 
@@ -804,9 +861,25 @@ void sramctl_write_word(uint32_t addr, uint32_t value) {
 /* C4000000: ADC (Analog-to-Digital Converter) */
 static adc_state adc;
 
+static int16_t adc_override[7] = { -1, -1, -1, -1, -1, -1, -1 };
+
+void adc_set_override(int channel, int raw_value) {
+    if (channel >= 0 && channel < 7 && raw_value >= 0 && raw_value <= 0x3FF)
+        adc_override[channel] = (int16_t)raw_value;
+}
+
+void adc_clear_overrides(void) {
+    for (int i = 0; i < 7; i++)
+        adc_override[i] = -1;
+}
+
 static uint16_t adc_read_channel(int n) {
     if (pmu.disable2 & 0x10)
         return 0x3FF;
+
+    /* Test/hardware-input override (headless adcset command). */
+    if (n >= 0 && n < 7 && adc_override[n] >= 0)
+        return (uint16_t)adc_override[n];
 
     // Scale for channels 1-2:   155 units = 1 volt
     // Scale for other channels: 310 units = 1 volt
@@ -821,6 +894,7 @@ static uint16_t adc_read_channel(int n) {
 }
 void adc_reset() {
     memset(&adc, 0, sizeof adc);
+    adc_clear_overrides();
 }
 uint32_t adc_read_word(uint32_t addr) {
     int n;
