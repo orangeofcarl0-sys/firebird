@@ -122,9 +122,24 @@ static fidelity_profile_t fidelity_parse_profile(const char *s)
 void fidelity_close_trace(void)
 {
     if (fidelity_trace_fp) {
+        fflush(fidelity_trace_fp);
         fclose(fidelity_trace_fp);
         fidelity_trace_fp = NULL;
     }
+}
+
+void fidelity_open_trace(const char *path)
+{
+    fidelity_close_trace();
+    fidelity_trace_path[0] = '\0';
+    fidelity_trace_lines = 0;
+    if (!path || !*path)
+        return;
+    snprintf(fidelity_trace_path, sizeof(fidelity_trace_path), "%s", path);
+    fidelity_trace_fp = fopen(fidelity_trace_path, "w");
+    if (!fidelity_trace_fp)
+        fprintf(stderr, "fidelity: cannot open trace '%s'\n",
+                fidelity_trace_path);
 }
 
 void fidelity_init(void)
@@ -175,14 +190,8 @@ void fidelity_init(void)
         "FB_FIDELITY_APD_TIMEOUT_MS", fb_fidelity.apd_timeout_ms);
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
-    if (trace_path && *trace_path) {
-        snprintf(fidelity_trace_path, sizeof(fidelity_trace_path), "%s",
-                 trace_path);
-        fidelity_trace_fp = fopen(fidelity_trace_path, "w");
-        if (!fidelity_trace_fp)
-            fprintf(stderr, "fidelity: cannot open trace '%s'\n",
-                    fidelity_trace_path);
-    }
+    if (trace_path && *trace_path)
+        fidelity_open_trace(trace_path);
 }
 
 void fidelity_delay_us(uint32_t us)

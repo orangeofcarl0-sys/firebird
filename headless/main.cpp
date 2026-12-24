@@ -279,6 +279,14 @@ static void control_handle_line(const std::string &line)
         char st[256];
         usbip_status(st, sizeof(st));
         control_reply("USBIP %s\n", st);
+    } else if (line.rfind("trace", 0) == 0 &&
+               (line == "trace" || line == "traceoff" ||
+                line.rfind("trace ", 0) == 0)) {
+        std::string path;
+        if (line.rfind("trace ", 0) == 0)
+            path = line.substr(6);
+        fidelity_open_trace(path.c_str());
+        control_reply("OK trace %s\n", path.empty() ? "off" : path.c_str());
     } else if (line == "fidelity" || line == "fidelityreload") {
         if (line == "fidelityreload")
             fidelity_reload();
