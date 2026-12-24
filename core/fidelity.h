@@ -52,6 +52,14 @@ typedef struct fidelity_config {
     uint32_t uncached_lo;          /* physical range [lo, hi) read penalty */
     uint32_t uncached_hi;
     uint32_t uncached_access_ns;   /* penalty per read in the range */
+    /* Opt-in PL110 DMA / SDRAM contention + FIFO underrun state model.
+     * Defaults off; enable with FB_FIDELITY_LCD_DMA=1. */
+    uint32_t lcd_dma_model;
+    uint32_t lcd_dma_lo;           /* CPU framebuffer reads competing with DMA */
+    uint32_t lcd_dma_hi;
+    uint32_t lcd_dma_fifo_words;   /* modeled PL110 FIFO depth (words) */
+    uint32_t lcd_dma_underrun_reads; /* uncached reads/frame that starve FIFO */
+    uint32_t lcd_dma_shift;        /* max horizontal row shift in corrupted frames */
 
     /* Power / APD. */
     uint32_t apd_timeout_ms;

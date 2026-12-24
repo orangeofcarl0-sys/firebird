@@ -102,8 +102,18 @@ int rdwatch_list(uint32_t *pages, int max) {
     return n;
 }
 
-/* Mark physical read range for fidelity uncached-access delay. */
+/* Mark physical read range for fidelity uncached-access delay and LCD DMA
+ * contention model. */
 void memory_fidelity_setup(void) {
+    if (fb_fidelity.lcd_dma_model &&
+        fb_fidelity.lcd_dma_hi > fb_fidelity.lcd_dma_lo) {
+        uint32_t lo = fb_fidelity.lcd_dma_lo & ~3u;
+        for (uint32_t a = lo; a < fb_fidelity.lcd_dma_hi; a += 4) {
+            uint8_t *p = phys_mem_ptr(a, 4);
+            if (p)
+                RAM_FLAGS(p) |= RF_READ_BREAKPOINT;
+        }
+    }
     if (!fb_fidelity.uncached_access_ns ||
         fb_fidelity.uncached_hi <= fb_fidelity.uncached_lo)
         return;
@@ -150,7 +160,10 @@ SYSVABI void read_action(void *ptr) {
         }
         return;
     }
-    if (fidelity_uncached_access(addr))
+    int fid_read = fidelity_uncached_access(addr);
+    if (lcd_fidelity_handle_read(addr))
+        fid_read = 1;
+    if (fid_read)
         return;
     if (!gdb_connected)
         emuprintf("Hit read breakpoint at %08x. Entering debugger.\n", addr);

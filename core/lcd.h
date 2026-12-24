@@ -34,6 +34,7 @@ void lcd_cx_draw_frame(uint16_t *buffer);
 void lcd_debug_info(uint32_t *control, uint32_t *upbase, uint32_t *lpbase,
                     uint32_t *framebuffer, uint32_t *int_mask);
 void lcd_debug_timing(uint32_t timing[4]);
+int lcd_fidelity_handle_read(uint32_t addr);
 
 void lcd_reset(void);
 typedef struct emu_snapshot emu_snapshot;

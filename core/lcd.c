@@ -14,6 +14,26 @@
 
 static lcd_state lcd;
 
+/* Opt-in LCD DMA contention / FIFO underrun state model (see fidelity.c).
+ * CPU reads in the competing SDRAM range are counted per LCD frame; when the
+ * frame's read burst exceeds lcd_dma_underrun_reads the next scanout frame is
+ * marked underrun and rendered with row shifts (flicker/ghosting), matching
+ * the real-HW gray-stub idle-scan vs LCD DMA contention failure mode. */
+static uint32_t lcd_fid_reads;
+static uint32_t lcd_fid_seq;
+static uint32_t lcd_fid_underrun_frames;
+static int lcd_fid_underrun_active;
+
+int lcd_fidelity_handle_read(uint32_t addr) {
+    if (!fb_fidelity.lcd_dma_model)
+        return 0;
+    if (addr < fb_fidelity.lcd_dma_lo || addr >= fb_fidelity.lcd_dma_hi)
+        return 0;
+    if (lcd.control & 1)
+        lcd_fid_reads++;
+    return 1;
+}
+
 /* Draw the current screen into a 4bpp bitmap. (SetDIBitsToDevice
  * supports either orientation, but some programs can't paste right-side-up bitmaps) */
 void lcd_draw_frame(uint8_t *buffer) {
@@ -218,6 +238,30 @@ void lcd_debug_timing(uint32_t timing[4])
     timing[3] = lcd.timing[3];
 }
 
+/* Render-time corruption for a frame marked as LCD DMA FIFO underrun.  The
+ * shift varies by row and frame sequence so consecutive corrupted frames
+ * differ (visible flicker/misaligned ghosting) instead of a static offset. */
+static void lcd_fidelity_apply_underrun(uint16_t *buffer) {
+    if (!fb_fidelity.lcd_dma_model || !fb_fidelity.lcd_dma_shift)
+        return;
+    uint16_t tmp[320];
+    int span = (int)fb_fidelity.lcd_dma_shift;
+    int mod = span * 2 + 1;
+    for (int y = 0; y < 240; y++) {
+        int shift = ((y * 7 + (int)lcd_fid_seq * 5) % mod) - span;
+        if (shift == 0)
+            continue;
+        uint16_t *row = buffer + y * 320;
+        memcpy(tmp, row, sizeof(tmp));
+        for (int x = 0; x < 320; x++) {
+            int sx = (x - shift) % 320;
+            if (sx < 0)
+                sx += 320;
+            row[x] = tmp[sx];
+        }
+    }
+}
+
 /* Draw the current screen into a 16bpp bitmap. */
 void lcd_cx_draw_frame(uint16_t *buffer) {
     uint32_t mode = lcd.control >> 1 & 7;
@@ -322,6 +366,9 @@ void lcd_cx_draw_frame(uint16_t *buffer) {
     // Draw the cursor on top
     if(lcd.cursor_control & 1)
         lcd_draw_cursor(buffer);
+
+    if (lcd_fid_underrun_active)
+        lcd_fidelity_apply_underrun(buffer);
 }
 
 static void lcd_event(int index) {
@@ -341,6 +388,25 @@ static void lcd_event(int index) {
     lcd.framebuffer = lcd.upbase;
     lcd.int_status |= 0xC;
     fidelity_trace("lcd_frame", "upbase=%08x control=%08x", lcd.framebuffer, lcd.control);
+    if (fb_fidelity.lcd_dma_model) {
+        lcd_fid_seq++;
+        uint32_t threshold = fb_fidelity.lcd_dma_underrun_reads;
+        int underrun = (lcd.control & 1) && lcd_fid_reads >= threshold;
+        if (underrun) {
+            lcd_fid_underrun_active = 1;
+            lcd_fid_underrun_frames++;
+            fidelity_trace("lcd_underrun",
+                           "seq=%u reads=%u threshold=%u fifo=%u frames=%u",
+                           lcd_fid_seq, lcd_fid_reads, threshold,
+                           fb_fidelity.lcd_dma_fifo_words,
+                           lcd_fid_underrun_frames);
+        } else {
+            lcd_fid_underrun_active = 0;
+        }
+    } else {
+        lcd_fid_underrun_active = 0;
+    }
+    lcd_fid_reads = 0;
     int_set(INT_LCD, lcd.int_status & lcd.int_mask);
 
     gif_new_frame();
@@ -349,6 +415,8 @@ static void lcd_event(int index) {
 void lcd_reset() {
     // Palette is unchanged on a reset
     memset(&lcd, 0, (char *)&lcd.palette - (char *)&lcd);
+    lcd_fid_reads = 0;
+    lcd_fid_underrun_active = 0;
     sched.items[SCHED_LCD].clock = emulate_cx ? CLOCK_12M : CLOCK_27M;
     sched.items[SCHED_LCD].second = -1;
     sched.items[SCHED_LCD].proc = lcd_event;
