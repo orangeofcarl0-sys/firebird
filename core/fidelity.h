@@ -59,6 +59,7 @@ extern fidelity_config_t fb_fidelity;
 void fidelity_init(void);
 void fidelity_reload(void);
 void fidelity_close_trace(void);
+void fidelity_open_trace(const char *path);
 uint64_t fidelity_now_us(void);
 void fidelity_delay_us(uint32_t us);
 
