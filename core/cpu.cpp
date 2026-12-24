@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <mutex>
 
 // Uncomment the following line to measure the time until the OS is loaded
@@ -35,7 +36,8 @@ void cpu_arm_loop()
             if(arm.reg[15] == 0)
             {
                 start = clock();
-                turbo_mode = true;
+                if (!getenv("FB_HEADLESS_REALTIME"))
+                    turbo_mode = true;
             }
             else if(arm.reg[15] == 0x10000000 || arm.reg[15] == 0x11800000)
             {

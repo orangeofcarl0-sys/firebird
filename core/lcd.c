@@ -210,6 +210,14 @@ void lcd_debug_info(uint32_t *control, uint32_t *upbase, uint32_t *lpbase,
     *int_mask = lcd.int_mask;
 }
 
+void lcd_debug_timing(uint32_t timing[4])
+{
+    timing[0] = lcd.timing[0];
+    timing[1] = lcd.timing[1];
+    timing[2] = lcd.timing[2];
+    timing[3] = lcd.timing[3];
+}
+
 /* Draw the current screen into a 16bpp bitmap. */
 void lcd_cx_draw_frame(uint16_t *buffer) {
     uint32_t mode = lcd.control >> 1 & 7;
