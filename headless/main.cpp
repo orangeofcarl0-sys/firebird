@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -185,6 +186,11 @@ static void control_handle_line(const std::string &line)
         control_reply("LCD control=%08x upbase=%08x lpbase=%08x fb=%08x im=%x mode=%u\n",
                       control, upbase, lpbase, fb, int_mask,
                       (control >> 1) & 7);
+    } else if (line == "lcdtiming") {
+        uint32_t t[4];
+        lcd_debug_timing(t);
+        control_reply("LCDTIMING t0=%08x t1=%08x t2=%08x t3=%08x\n",
+                      t[0], t[1], t[2], t[3]);
     } else if (line == "usbenum") {
         bool ok = usbhost_start_enum();
         control_reply("%s usbenum state=%s setup=%08x\n",
@@ -686,7 +692,14 @@ void gui_show_speed(double d) {}
 void gui_usblink_changed(bool state) {}
 void throttle_timer_off() {}
 void throttle_timer_on() {}
-void throttle_timer_wait(unsigned int usec) {}
+void throttle_timer_wait(unsigned int usec) {
+    /* Headless normally runs as fast as possible for test throughput.  Set
+     * FB_HEADLESS_REALTIME=1 to honor the 100Hz virtual throttle like GUI
+     * builds, which is required for meaningful wall-clock timing comparison
+     * against real hardware. */
+    if (getenv("FB_HEADLESS_REALTIME"))
+        usleep(usec);
+}
 
 static const char OPT_BOOT1[]              = "--boot1";
 static const char OPT_FLASH[]              = "--flash";
@@ -896,7 +909,7 @@ int main(int argc, char *argv[])
 		arm.reg[15] = rampayload_base;
 	}
 
-	turbo_mode = true;
+	turbo_mode = getenv("FB_HEADLESS_REALTIME") == nullptr;
 	emu_loop(false);
 
 	return 0;
