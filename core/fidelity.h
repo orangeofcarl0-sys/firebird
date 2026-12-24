@@ -38,6 +38,7 @@ typedef struct fidelity_config {
     uint32_t usb_prime_drop_after;  /* fault injection: drop EP1 prime after N */
 
     /* NAND / FlashFX timing (microseconds). */
+    uint32_t nand_read_delay_us;    /* per RAW NAND READ0 command */
     uint32_t nand_page_program_us;  /* per PAGEPROG operation */
     uint32_t nand_block_erase_us;   /* per block ERASE operation */
     uint32_t nand_gc_pause_us;

@@ -72,6 +72,7 @@ void nand_write_command_byte(uint8_t command) {
                 goto unknown;
             // Fallthrough
         case 0x00: // READ0
+            nand_busy_delay(fb_fidelity.nand_read_delay_us, "read0");
             nand.nand_area_pointer = (command == 0x50) ? 2 : command;
             nand.nand_addr_state = 0;
             nand.state = 0x00;
