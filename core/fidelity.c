@@ -66,6 +66,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
 {
     memset(cfg, 0, sizeof(*cfg));
     cfg->profile = profile;
+    cfg->pace_us = 1000;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -192,6 +193,8 @@ void fidelity_init(void)
         "FB_FIDELITY_UNCACHED_NS", fb_fidelity.uncached_access_ns);
     fb_fidelity.apd_timeout_ms = fidelity_env_u32(
         "FB_FIDELITY_APD_TIMEOUT_MS", fb_fidelity.apd_timeout_ms);
+    fb_fidelity.pace_us = fidelity_env_u32(
+        "FB_FIDELITY_PACE_US", fb_fidelity.pace_us);
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
     if (trace_path && *trace_path)
@@ -276,7 +279,7 @@ void fidelity_snapshot(char *buf, size_t len)
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
              "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
              "usb_drop_prime_after=%u usbip_poll_us=%u nand_read_us=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
-             "lcd_scanline_us=%u uncached_lo=%08x uncached_hi=%08x uncached_ns=%u apd_ms=%u trace=%s",
+             "lcd_scanline_us=%u uncached_lo=%08x uncached_hi=%08x uncached_ns=%u apd_ms=%u pace_us=%u trace=%s",
              fidelity_profile_name(fb_fidelity.profile),
              fb_fidelity.usb_prime_delay_us,
              fb_fidelity.usb_complete_delay_us,
@@ -295,5 +298,6 @@ void fidelity_snapshot(char *buf, size_t len)
              fb_fidelity.uncached_hi,
              fb_fidelity.uncached_access_ns,
              fb_fidelity.apd_timeout_ms,
+             fb_fidelity.pace_us,
              fidelity_trace_fp ? fidelity_trace_path : "-");
 }

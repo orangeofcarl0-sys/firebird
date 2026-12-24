@@ -2,6 +2,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cctype>
 
 #include <fcntl.h>
@@ -180,6 +181,51 @@ static void usbip_poll_event(int index)
     usbip_poll();
 }
 
+/* Fine-grained pacing for headless realtime mode.  The legacy 100 Hz
+ * throttle event executes a whole 10 ms slice of guest time as fast as the
+ * CPU allows and then sleeps; host-visible I/O (USB/IP) therefore sees up to
+ * 10 ms of burst/sleep quantisation.  This event runs every pace_us of guest
+ * time and sleeps just enough to keep guest virtual time aligned with wall
+ * time at that granularity, which is required for meaningful latency
+ * comparison against real hardware. */
+static uint64_t pace_next_wall_us;
+
+static void pace_event(int index)
+{
+    uint32_t us = fb_fidelity.pace_us ? fb_fidelity.pace_us : 1000;
+    if (us > 100000)
+        us = 100000;
+    event_repeat(index, us * 27);
+
+    uint64_t now = fidelity_now_us();
+    if (!pace_next_wall_us) {
+        pace_next_wall_us = now + us;
+        return;
+    }
+    if (now > pace_next_wall_us + (uint64_t)us * 4) {
+        /* Emulator slower than real time: resync without accumulating debt. */
+        pace_next_wall_us = now + us;
+        return;
+    }
+    if (now < pace_next_wall_us) {
+        uint64_t wait_us = pace_next_wall_us - now;
+        if (wait_us > 1000000)
+            wait_us = 1000000;
+        usleep((useconds_t)wait_us);
+    }
+    pace_next_wall_us += us;
+    if (pace_next_wall_us < now)
+        pace_next_wall_us = now + us;
+}
+
+static void setup_pace_event(void)
+{
+    if (getenv("FB_HEADLESS_REALTIME") && fb_fidelity.pace_us) {
+        sched.items[SCHED_PACE].clock = CLOCK_27M;
+        sched.items[SCHED_PACE].proc = pace_event;
+    }
+}
+
 static void emu_reset()
 {
     memset(mem_areas[1].ptr, 0, mem_areas[1].size);
@@ -196,6 +242,8 @@ static void emu_reset()
         sched.items[SCHED_USBIP].clock = CLOCK_27M;
         sched.items[SCHED_USBIP].proc = usbip_poll_event;
     }
+    setup_pace_event();
+    pace_next_wall_us = 0;
 
     memory_reset();
 }
@@ -249,6 +297,8 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
             sched.items[SCHED_USBIP].clock = CLOCK_27M;
             sched.items[SCHED_USBIP].proc = usbip_poll_event;
         }
+        setup_pace_event();
+        pace_next_wall_us = 0;
 
         // TODO: Max length
         path_boot1 = std::string(snapshot.header.path_boot1);
