@@ -34,12 +34,15 @@ typedef struct gpio_state {
         union gpio_reg invert;
         union gpio_reg sticky;
         union gpio_reg unknown_24;
+        union gpio_reg irq_status;
+        union gpio_reg irq_enable;
 } gpio_state;
 extern gpio_state gpio;
 
 void gpio_reset();
 uint32_t gpio_read(uint32_t addr);
 void gpio_write(uint32_t addr, uint32_t value);
+void gpio_set_input_bit(int port, int bit, int value);
 
 struct timer {
     uint16_t ticks;
@@ -131,6 +134,7 @@ void rtc_write(uint32_t addr, uint32_t value);
 
 uint32_t misc_read(uint32_t addr);
 void misc_write(uint32_t addr, uint32_t value);
+extern int misc_force_cx_board;
 
 typedef struct pmu_state {
         uint32_t clocks_load;
@@ -162,6 +166,13 @@ typedef struct timer_cx_state {
 uint32_t timer_cx_read(uint32_t addr);
 void timer_cx_write(uint32_t addr, uint32_t value);
 void timer_cx_reset(void);
+
+/* Research hook: run the CX timer layout on a non-CX machine (transplant
+ * experiments). When timer_cx_compat != 0, 0x900D0000 accesses are routed
+ * to timer_cx_* instead of timer_*. */
+extern int timer_cx_compat;
+uint32_t timer_compat_read(uint32_t addr);
+void timer_compat_write(uint32_t addr, uint32_t value);
 
 typedef struct hdq1w_state {
     uint8_t lcd_contrast;
@@ -210,6 +221,8 @@ typedef struct adc_state {
 void adc_reset();
 uint32_t adc_read_word(uint32_t addr);
 void adc_write_word(uint32_t addr, uint32_t value);
+void adc_set_override(int channel, int raw_value);
+void adc_clear_overrides(void);
 
 // CX2: 0x900B0000
 uint32_t adc_cx2_read_word(uint32_t addr);

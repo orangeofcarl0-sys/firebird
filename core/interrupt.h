@@ -9,6 +9,7 @@ extern "C" {
 
 #define INT_SERIAL   1
 #define INT_WATCHDOG 3
+#define INT_GPIO     7
 #define INT_USB      8
 #define INT_ADC      11
 #define INT_POWER    15
@@ -45,6 +46,7 @@ uint32_t int_read_word(uint32_t addr);
 void int_write_word(uint32_t addr, uint32_t value);
 uint32_t int_cx_read_word(uint32_t addr);
 void int_cx_write_word(uint32_t addr, uint32_t value);
+extern int int_cx_compat;
 void int_set(uint32_t int_num, bool on);
 void int_reset();
 typedef struct emu_snapshot emu_snapshot;

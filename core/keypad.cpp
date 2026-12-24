@@ -42,8 +42,10 @@ void keypad_on_pressed() {
     /* CX PM_off: the OS cuts the power domains and parks in WFI with IRQs
        disabled; pressing ON is a PMU power-on event that resets the CPU and
        boots from BOOT1 again (boot1 logs "Wakeup Event: ON").  PMU disable2
-       bit 4 is set exactly in that state (adc_read_channel() uses it too). */
-    if(!emulate_cx2 && (pmu.disable2 & 0x10))
+       bit 4 is set exactly in that state (adc_read_channel() uses it too).
+       Restrict this to CX: Classic OSes also leave bit 4 set while running,
+       where it is not a power-off state and ON must not cold-reset. */
+    if(emulate_cx && !emulate_cx2 && (pmu.disable2 & 0x10))
         cpu_reset();
 }
 
@@ -104,10 +106,11 @@ static void keypad_scan_event(int index) {
     row &= ~(0x80000 >> keypad.kpc.current_row); // Emulate weird diagonal glitch
     row |= ~0u << (keypad.kpc.size >> 8 & 0xFF);  // Unused columns read as 1
 
-    // Touchpad and CX keypads don't actually handle the On key,
+    // Touchpad (0x0C2+) and CX keypads don't actually handle the On key,
     // that's done by the PMU. Its state is tracked in key_map though,
-    // so mask it out.
-    if(keypad.kpc.current_row == 0)
+    // so mask it out.  Classic Clickpad (0x0C0/0x0C1) reports ON through
+    // the keypad matrix and must not be masked.
+    if(keypad.kpc.current_row == 0 && (emulate_cx || product >= 0x0C2))
         row |= (1 << 9);
 
     if (emulate_cx)

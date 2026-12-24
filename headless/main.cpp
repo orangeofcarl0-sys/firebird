@@ -15,6 +15,8 @@
 #include "core/debug.h"
 #include "core/des.h"
 #include "core/emu.h"
+#include "core/flash.h"
+#include "core/interrupt.h"
 #include "core/keypad.h"
 #include "core/lcd.h"
 #include "core/mem.h"
@@ -50,6 +52,7 @@ static uint32_t boot2_base = 0x11800000;
 static bool patch_wipe = false;
 static std::vector<uint8_t> os_image;
 static uint32_t os_base = 0x10000000;
+extern int misc_ignore_apd_reset;
 
 static void apply_wipe_patch()
 {
@@ -132,6 +135,24 @@ static void control_handle_line(const std::string &line)
             } else {
                 control_reply("ERR range\n");
             }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("touchpad ", 0) == 0) {
+        float x, y;
+        int contact, down;
+        if (sscanf(line.c_str(), "touchpad %f %f %d %d",
+                   &x, &y, &contact, &down) == 4) {
+            ::touchpad_set_state(x, y, contact != 0, down != 0);
+            control_reply("OK touchpad\n");
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("saveflash ", 0) == 0) {
+        char fp[512];
+        if (sscanf(line.c_str(), "saveflash %511s", fp) == 1) {
+            control_reply("%s saveflash\n",
+                          flash_save_as(fp) == 0 ? "OK" : "ERR");
         } else {
             control_reply("ERR args\n");
         }
@@ -270,6 +291,25 @@ static void control_handle_line(const std::string &line)
         for (unsigned i = 0; i < n && p < (int)sizeof(out) - 16; i++)
             p += snprintf(out + p, sizeof(out) - p, " %x:%08x", offs[i], vals[i]);
         control_reply("%s\n", out);
+    } else if (line.rfind("rdwatch ", 0) == 0) {
+        unsigned lo, hi;
+        if (sscanf(line.c_str(), "rdwatch start %x %x", &lo, &hi) == 2) {
+            rdwatch_start(lo, hi);
+            control_reply("OK rdwatch start %08x %08x\n", lo, hi);
+        } else if (line == "rdwatch stop") {
+            rdwatch_stop();
+            control_reply("OK rdwatch stop\n");
+        } else if (line == "rdwatch dump") {
+            static uint32_t pages[16384];
+            int n = rdwatch_list(pages, 16384);
+            static char out[16000];
+            int p = snprintf(out, sizeof(out), "RDWATCH %d", n);
+            for (int i = 0; i < n && p < (int)sizeof(out) - 16; i++)
+                p += snprintf(out + p, sizeof(out) - p, " %x", pages[i]);
+            control_reply("%s\n", out);
+        } else {
+            control_reply("ERR rdwatch\n");
+        }
     } else if (line.rfind("mem ", 0) == 0) {
         unsigned addr, len;
         if (sscanf(line.c_str(), "mem %x %u", &addr, &len) == 2 && len <= 256) {
@@ -300,8 +340,129 @@ static void control_handle_line(const std::string &line)
         }
     } else if (line == "usbrxcount") {
         control_reply("RXCOUNT %u\n", usbhost_rx_count());
+    } else if (line == "noapd") {
+        misc_ignore_apd_reset = 1;
+        control_reply("OK noapd\n");
+    } else if (line == "apd") {
+        misc_ignore_apd_reset = 0;
+        control_reply("OK apd\n");
     } else if (line == "status") {
         control_reply("PC=%08x CPSR=%08x\n", arm.reg[15], get_cpsr());
+    } else if (line == "cxtimer") {
+        timer_cx_reset();
+        timer_cx_compat = 1;
+        control_reply("OK cxtimer\n");
+    } else if (line == "forcecx") {
+        misc_force_cx_board = 1;
+        int_cx_compat = 1;
+        memory_force_cx();
+        control_reply("OK forcecx\n");
+    } else if (line.rfind("iowr ", 0) == 0) {
+        unsigned addr, value;
+        if (sscanf(line.c_str(), "iowr %x %x", &addr, &value) == 2) {
+            mmio_write_word(addr, value);
+            control_reply("OK iowr %08x=%08x\n", addr, value);
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("peek ", 0) == 0) {
+        unsigned addr;
+        if (sscanf(line.c_str(), "peek %x", &addr) == 1)
+            control_reply("PEEK %08x=%08x\n", addr, mmio_read_word(addr));
+        else
+            control_reply("ERR args\n");
+    } else if (line.rfind("loadblob ", 0) == 0) {
+        /* loadblob <addr> <path>: copy a host file into guest physical RAM. */
+        unsigned addr;
+        int pos = 0;
+        if (sscanf(line.c_str(), "loadblob %x %n", &addr, &pos) == 1 && pos > 0) {
+            const char *path = line.c_str() + pos;
+            FILE *f = fopen(path, "rb");
+            if (!f) {
+                control_reply("ERR open\n");
+            } else {
+                fseek(f, 0, SEEK_END);
+                long size = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (size <= 0 || size > 0x4000000) {
+                    fclose(f);
+                    control_reply("ERR size %ld\n", size);
+                } else {
+                    uint8_t *p = (uint8_t *)phys_mem_ptr(addr, (uint32_t)size);
+                    if (!p) {
+                        fclose(f);
+                        control_reply("ERR mem\n");
+                    } else {
+                        size_t got = fread(p, 1, (size_t)size, f);
+                        fclose(f);
+                        flush_translations();
+                        addr_cache_flush();
+                        control_reply("OK loadblob %u %s\n", (unsigned)got, path);
+                    }
+                }
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("poke ", 0) == 0) {
+        /* poke <addr> <hex>: write bytes to physical memory (research shim). */
+        unsigned addr;
+        int pos = 0;
+        if (sscanf(line.c_str(), "poke %x %n", &addr, &pos) == 1 && pos > 0) {
+            const char *hex = line.c_str() + pos;
+            uint32_t n = (uint32_t)strlen(hex) / 2;
+            uint8_t *p = (uint8_t *)phys_mem_ptr(addr, n ? n : 1);
+            if (!p) {
+                control_reply("ERR poke\n");
+            } else {
+                uint32_t done = 0;
+                for (uint32_t i = 0; i < n; i++) {
+                    unsigned v;
+                    if (sscanf(hex + i * 2, "%2x", &v) != 1)
+                        break;
+                    p[i] = (uint8_t)v;
+                    done++;
+                }
+                flush_translations();
+                addr_cache_flush();
+                control_reply("OK poke %u\n", done);
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("adcset ", 0) == 0) {
+        int ch, raw;
+        if (sscanf(line.c_str(), "adcset %d %d", &ch, &raw) == 2 &&
+            ch >= 0 && ch < 7 && raw >= 0 && raw <= 0x3FF) {
+            adc_set_override(ch, raw);
+            control_reply("OK adcset %d %d\n", ch, raw);
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line == "adcreset") {
+        adc_clear_overrides();
+        control_reply("OK adcreset\n");
+    } else if (line.rfind("gpioset ", 0) == 0) {
+        int port, bit, value;
+        if (sscanf(line.c_str(), "gpioset %d %d %d", &port, &bit, &value) == 3 &&
+            port >= 0 && port < 8 && bit >= 0 && bit < 8 && (value == 0 || value == 1)) {
+            gpio_set_input_bit(port, bit, value);
+            control_reply("OK gpioset %d %d %d\n", port, bit, value);
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line == "gpioinfo") {
+        control_reply("GPIO in=%02x%02x%02x%02x%02x%02x%02x%02x out=%02x%02x%02x%02x%02x%02x%02x%02x dir=%02x%02x%02x%02x%02x%02x%02x%02x irq=%02x%02x%02x%02x%02x%02x%02x%02x en=%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                      gpio.input.b[0], gpio.input.b[1], gpio.input.b[2], gpio.input.b[3],
+                      gpio.input.b[4], gpio.input.b[5], gpio.input.b[6], gpio.input.b[7],
+                      gpio.output.b[0], gpio.output.b[1], gpio.output.b[2], gpio.output.b[3],
+                      gpio.output.b[4], gpio.output.b[5], gpio.output.b[6], gpio.output.b[7],
+                      gpio.direction.b[0], gpio.direction.b[1], gpio.direction.b[2], gpio.direction.b[3],
+                      gpio.direction.b[4], gpio.direction.b[5], gpio.direction.b[6], gpio.direction.b[7],
+                      gpio.irq_status.b[0], gpio.irq_status.b[1], gpio.irq_status.b[2], gpio.irq_status.b[3],
+                      gpio.irq_status.b[4], gpio.irq_status.b[5], gpio.irq_status.b[6], gpio.irq_status.b[7],
+                      gpio.irq_enable.b[0], gpio.irq_enable.b[1], gpio.irq_enable.b[2], gpio.irq_enable.b[3],
+                      gpio.irq_enable.b[4], gpio.irq_enable.b[5], gpio.irq_enable.b[6], gpio.irq_enable.b[7]);
     } else if (line == "kpadinfo") {
         control_reply("KPC ctl=%x size=%x ien=%x iact=%x row=%u km0=%04x km1=%04x\n",
                       keypad.kpc.control, keypad.kpc.size,

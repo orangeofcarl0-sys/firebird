@@ -393,6 +393,9 @@ uint32_t lcd_read_word(uint32_t addr) {
 
 void lcd_write_word(uint32_t addr, uint32_t value) {
     uint32_t offset = addr & 0xFFF;
+    if (getenv("FB_LCD_LOG") && (offset == 0x18 || offset == 0x1C))
+        fprintf(stderr, "LCD reg[%03x]=%08x pc=%08x\n",
+                offset, value, arm.reg[15]);
     if (offset < 0x200) {
         switch (offset) {
             case 0x000: case 0x004: case 0x008: case 0x00C:
@@ -400,7 +403,8 @@ void lcd_write_word(uint32_t addr, uint32_t value) {
                 return;
             case 0x010:
                 if (getenv("FB_LCD_LOG"))
-                    fprintf(stderr, "LCD upbase=%08x\n", value);
+                    fprintf(stderr, "LCD upbase=%08x pc=%08x\n",
+                            value, arm.reg[15]);
                 lcd.upbase = value & ~0b111; if(value & 0b111) gui_debug_printf("Warning: LCD framebuffer not 8-byte aligned!"); return;
             case 0x014:
                 if (getenv("FB_LCD_LOG"))
