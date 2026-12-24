@@ -16,6 +16,7 @@ enum sched_item_index {
         SCHED_TIMERS,
         SCHED_WATCHDOG,
         SCHED_USBIP,
+        SCHED_PACE,
         SCHED_NUM_ITEMS
 };
 

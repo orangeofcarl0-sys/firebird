@@ -53,6 +53,9 @@ typedef struct fidelity_config {
 
     /* Power / APD. */
     uint32_t apd_timeout_ms;
+
+    /* Realtime pacing granularity for headless realtime mode (0=disabled). */
+    uint32_t pace_us;
 } fidelity_config_t;
 
 extern fidelity_config_t fb_fidelity;
