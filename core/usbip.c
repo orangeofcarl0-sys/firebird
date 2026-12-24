@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "usb.h"
 #include "usbhost.h"
 #include "usbip.h"
@@ -375,6 +376,19 @@ static void submit_urb(uint32_t seq, uint32_t devid, uint32_t dir,
                 return;
             }
             memcpy(u->out, data, buflen);
+            if (fb_fidelity.usb_out_backpressure && !(usb.epsr & (1 << 1))) {
+                /* Real controller NAKs an OUT until the device DCD has
+                 * primed the endpoint; keep the URB pending instead of
+                 * silently completing it against an unprimed endpoint. */
+                u->kind = 3;
+                uint32_t tmo = fb_fidelity.usb_urb_timeout_ms
+                                   ? fb_fidelity.usb_urb_timeout_ms : 30000;
+                u->deadline = now_ms() + tmo;
+                fidelity_trace("usb_out_wait_prime",
+                               "seq=%u len=%u timeout_ms=%u",
+                               seq, buflen, tmo);
+                return;
+            }
             usbhost_bulk_out(u->out, buflen);
         } else {
             usbhost_bulk_out(NULL, 0);
@@ -420,8 +434,46 @@ static void service_pending(void)
                 queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep, -110, NULL, 0);
                 free_urb(u);
             }
+        } else if (u->kind == 3) {
+            if (usb.epsr & (1 << 1)) {
+                usbhost_bulk_out(u->out, u->len);
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
+                          0, NULL, 0);
+                fidelity_trace("usb_out_delivered",
+                               "seq=%u len=%u", u->seq, u->len);
+                free_urb(u);
+            } else if (now > u->deadline) {
+                queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
+                          -110, NULL, 0);
+                fidelity_trace("usb_out_timeout",
+                               "seq=%u len=%u", u->seq, u->len);
+                free_urb(u);
+            }
         }
     }
+}
+
+void usbip_notify_prime(void)
+{
+    if (client_fd < 0)
+        return;
+    int sent = 0;
+    for (int i = 0; i < MAX_URBS; i++) {
+        struct urb *u = &urbs[i];
+        if (!u->used || u->kind != 3)
+            continue;
+        if (!(usb.epsr & (1 << 1)))
+            break;
+        usbhost_bulk_out(u->out, u->len);
+        queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
+                  0, NULL, 0);
+        fidelity_trace("usb_out_delivered", "seq=%u len=%u",
+                       u->seq, u->len);
+        free_urb(u);
+        sent = 1;
+    }
+    if (sent)
+        flush_tx();
 }
 
 static void start_enumeration(void)

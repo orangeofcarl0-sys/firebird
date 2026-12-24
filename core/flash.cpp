@@ -7,6 +7,7 @@
 #include <algorithm>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "fieldparser.h"
 #include "flash.h"
 #include "mem.h"
@@ -15,6 +16,26 @@
 
 nand_state nand;
 static uint8_t *nand_data = NULL;
+
+/* Model NAND program/erase latency.
+ *
+ * First implementation blocks on the emulator CPU thread instead of exposing
+ * READY/BUSY through the status register: returning busy status during early
+ * boot broke the nand_clean45_samples_v3_after image (boot2 data abort),
+ * while the status-polling model will need separate calibration against the
+ * real 3.1/4.5 boot code. Blocking preserves software ordering and default
+ * ideal profile (delay 0) is a no-op.
+ */
+static void nand_busy_delay(uint32_t delay_us, const char *op) {
+    if (!delay_us)
+        return;
+    fidelity_trace("nand_busy_start", "op=%s delay_us=%u", op, delay_us);
+    uint64_t until = fidelity_now_us() + delay_us;
+    while (fidelity_now_us() < until) {
+        /* spin to model device busy time */
+    }
+    fidelity_trace("nand_busy_end", "op=%s", op);
+}
 
 static const struct nand_metrics chips[] = {
     { 0x20, 0x35, 0x210, 5, 0x10000 }, // ST Micro NAND256R3A
@@ -65,6 +86,7 @@ void nand_write_command_byte(uint8_t command) {
                     pagedata[i] &= nand.nand_buffer[i];
                 nand.nand_block_modified[nand.nand_row >> nand.metrics.log2_pages_per_block] = true;
                 nand.state = 0xFF;
+                nand_busy_delay(fb_fidelity.nand_page_program_us, "page_program");
             }
             break;
         case 0x30: // READSTART
@@ -91,6 +113,7 @@ void nand_write_command_byte(uint8_t command) {
                         nand.metrics.page_size << nand.metrics.log2_pages_per_block);
                 nand.nand_block_modified[nand.nand_row >> nand.metrics.log2_pages_per_block] = true;
                 nand.state = 0xFF;
+                nand_busy_delay(fb_fidelity.nand_block_erase_us, "block_erase");
             }
             break;
         case 0xFF: // RESET

@@ -2,8 +2,10 @@
 #include <string.h>
 #include <stdint.h>
 #include "emu.h"
+#include "fidelity.h"
 #include "usb.h"
 #include "usbhost.h"
+#include "usbip.h"
 #include "usblink.h"
 #include "interrupt.h"
 #include "mem.h"
@@ -238,6 +240,7 @@ void usb_write_word(uint32_t addr, uint32_t value) {
             usb.epsetupsr &= ~value;
             return;
         case 0x1B0: { // EPPRIME
+            fidelity_trace("usb_epprime", "value=%08x", value);
             int ep;
             for (ep = 0; ep < 4; ep++) {
                 if (value & (1 << ep)) {
@@ -270,6 +273,7 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                     } while(!(qh->overlay.next_td & 1));
                 }
             }
+            usbip_notify_prime();
             return;
         }
         case 0x1B4: // EPFLUSH

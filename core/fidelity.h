@@ -33,11 +33,12 @@ typedef struct fidelity_config {
     uint32_t usb_complete_delay_us;
     uint32_t usb_echo_rtt_us;       /* real31 baseline p50: 3300 us */
     uint32_t usb_chunk_rtt_us;      /* real31 PUT 252B chunk p50: 2400 us */
-    uint32_t usb_urb_timeout_ms;    /* host-side URB timeout model */
+    uint32_t usb_urb_timeout_ms;    /* bulk OUT wait-for-prime timeout model */
+    uint32_t usb_out_backpressure;  /* hold bulk OUT until endpoint primed */
 
     /* NAND / FlashFX timing (microseconds). */
-    uint32_t nand_commit_delay_us;  /* real31 28KB commit wait: ~89000 us */
-    uint32_t nand_erase_delay_us;   /* real31 small DELETE: ~166000 us */
+    uint32_t nand_page_program_us;  /* per PAGEPROG operation */
+    uint32_t nand_block_erase_us;   /* per block ERASE operation */
     uint32_t nand_gc_pause_us;
     uint32_t nand_low_free_bytes;
 
@@ -54,6 +55,7 @@ extern fidelity_config_t fb_fidelity;
 void fidelity_init(void);
 void fidelity_reload(void);
 void fidelity_close_trace(void);
+uint64_t fidelity_now_us(void);
 
 const char *fidelity_profile_name(fidelity_profile_t profile);
 
