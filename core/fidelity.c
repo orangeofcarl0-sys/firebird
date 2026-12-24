@@ -91,6 +91,13 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->nand_read_delay_us = 0;
             cfg->nand_page_program_us = 500;
             cfg->nand_block_erase_us = 8000;
+            /* 4.5 gray LCD stub scans the 16bpp UI buffer (153.6 KB) in
+             * uncached SDRAM; approximate that bandwidth/CPU contention.
+             * 20 ns/read brings PUT to ~37-40 KB/s, matching real 4.5
+             * upload measurements (~40 KB/s). */
+            cfg->uncached_lo = 0x11FDA800;
+            cfg->uncached_hi = 0x12000000;
+            cfg->uncached_access_ns = 20;
             break;
         case FIDELITY_PROFILE_IDEAL:
         default:
@@ -157,6 +164,10 @@ void fidelity_init(void)
         "FB_FIDELITY_NAND_LOW_FREE_BYTES", fb_fidelity.nand_low_free_bytes);
     fb_fidelity.lcd_scanline_us = fidelity_env_u32(
         "FB_FIDELITY_LCD_SCANLINE_US", fb_fidelity.lcd_scanline_us);
+    fb_fidelity.uncached_lo = fidelity_env_u32(
+        "FB_FIDELITY_UNCACHED_LO", fb_fidelity.uncached_lo);
+    fb_fidelity.uncached_hi = fidelity_env_u32(
+        "FB_FIDELITY_UNCACHED_HI", fb_fidelity.uncached_hi);
     fb_fidelity.uncached_access_ns = fidelity_env_u32(
         "FB_FIDELITY_UNCACHED_NS", fb_fidelity.uncached_access_ns);
     fb_fidelity.apd_timeout_ms = fidelity_env_u32(
@@ -171,6 +182,20 @@ void fidelity_init(void)
             fprintf(stderr, "fidelity: cannot open trace '%s'\n",
                     fidelity_trace_path);
     }
+}
+
+void fidelity_delay_us(uint32_t us)
+{
+    if (!us)
+        return;
+#ifdef _WIN32
+    Sleep((us + 999) / 1000);
+#else
+    struct timespec ts;
+    ts.tv_sec = us / 1000000;
+    ts.tv_nsec = (long)(us % 1000000) * 1000L;
+    nanosleep(&ts, NULL);
+#endif
 }
 
 void fidelity_reload(void)
@@ -236,7 +261,7 @@ void fidelity_snapshot(char *buf, size_t len)
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
              "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
              "usb_drop_prime_after=%u nand_read_us=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
-             "lcd_scanline_us=%u uncached_ns=%u apd_ms=%u trace=%s",
+             "lcd_scanline_us=%u uncached_lo=%08x uncached_hi=%08x uncached_ns=%u apd_ms=%u trace=%s",
              fidelity_profile_name(fb_fidelity.profile),
              fb_fidelity.usb_prime_delay_us,
              fb_fidelity.usb_complete_delay_us,
@@ -250,6 +275,8 @@ void fidelity_snapshot(char *buf, size_t len)
              fb_fidelity.nand_block_erase_us,
              fb_fidelity.nand_gc_pause_us,
              fb_fidelity.lcd_scanline_us,
+             fb_fidelity.uncached_lo,
+             fb_fidelity.uncached_hi,
              fb_fidelity.uncached_access_ns,
              fb_fidelity.apd_timeout_ms,
              fidelity_trace_fp ? fidelity_trace_path : "-");
