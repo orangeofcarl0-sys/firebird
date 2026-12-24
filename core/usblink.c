@@ -751,7 +751,7 @@ int usblink_state;
 extern void usb_bus_reset_on(void);
 extern void usb_bus_reset_off(void);
 extern void usb_receive_setup_packet(int endpoint, const void *packet);
-extern void usb_receive_packet(int endpoint, const void *packet, uint32_t size);
+extern int usb_receive_packet(int endpoint, const void *packet, uint32_t size);
 
 void usblink_reset() {
     if (put_file_state) {

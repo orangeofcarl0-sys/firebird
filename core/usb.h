@@ -37,7 +37,7 @@ void usb_bus_reset_off(void);
 void usb_host_attach(void);
 void usb_host_detach(void);
 void usb_receive_setup_packet(int endpoint, const void *packet);
-void usb_receive_packet(int endpoint, const void *packet, uint32_t size);
+int usb_receive_packet(int endpoint, const void *packet, uint32_t size);
 void usb_retry_pending_tx(void);
 typedef struct emu_snapshot emu_snapshot;
 bool usb_suspend(emu_snapshot *snapshot);

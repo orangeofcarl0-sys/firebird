@@ -397,11 +397,12 @@ static void submit_urb(uint32_t seq, uint32_t devid, uint32_t dir,
                                seq, buflen, tmo);
                 return;
             }
-            usbhost_bulk_out(u->out, buflen);
+            int bst = usbhost_bulk_out(u->out, buflen);
+            queue_ret(RET_SUBMIT, seq, devid, dir, ep, bst, NULL, 0);
         } else {
-            usbhost_bulk_out(NULL, 0);
+            int bst = usbhost_bulk_out(NULL, 0);
+            queue_ret(RET_SUBMIT, seq, devid, dir, ep, bst, NULL, 0);
         }
-        queue_ret(RET_SUBMIT, seq, devid, dir, ep, 0, NULL, 0);
         free_urb(u);
         return;
     }
@@ -444,11 +445,11 @@ static void service_pending(void)
             }
         } else if (u->kind == 3) {
             if (usb.epsr & (1 << 1)) {
-                usbhost_bulk_out(u->out, u->len);
+                int bst = usbhost_bulk_out(u->out, u->len);
                 queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
-                          0, NULL, 0);
+                          bst, NULL, 0);
                 fidelity_trace("usb_out_delivered",
-                               "seq=%u len=%u", u->seq, u->len);
+                               "seq=%u len=%u status=%d", u->seq, u->len, bst);
                 free_urb(u);
             } else if (now > u->deadline) {
                 queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
@@ -472,11 +473,11 @@ void usbip_notify_prime(void)
             continue;
         if (!(usb.epsr & (1 << 1)))
             break;
-        usbhost_bulk_out(u->out, u->len);
+        int bst = usbhost_bulk_out(u->out, u->len);
         queue_ret(RET_SUBMIT, u->seq, u->devid, u->dir, u->ep,
-                  0, NULL, 0);
-        fidelity_trace("usb_out_delivered", "seq=%u len=%u",
-                       u->seq, u->len);
+                  bst, NULL, 0);
+        fidelity_trace("usb_out_delivered", "seq=%u len=%u status=%d",
+                       u->seq, u->len, bst);
         free_urb(u);
         sent = 1;
     }
