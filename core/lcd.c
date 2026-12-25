@@ -14,23 +14,207 @@
 
 static lcd_state lcd;
 
-/* Opt-in LCD DMA contention / FIFO underrun state model (see fidelity.c).
- * CPU reads in the competing SDRAM range are counted per LCD frame; when the
- * frame's read burst exceeds lcd_dma_underrun_reads the next scanout frame is
- * marked underrun and rendered with row shifts (flicker/ghosting), matching
- * the real-HW gray-stub idle-scan vs LCD DMA contention failure mode. */
-static uint32_t lcd_fid_reads;
+/* Opt-in PL110 LCD DMA / FIFO underrun model (see fidelity.c).
+ *
+ * Mechanism: PL110 consumes 32-bit pixel words at the word clock derived from
+ * the LCD timing registers (frame_cycles from pcd/htime/vtime), and its FIFO
+ * holds lcd_dma_fifo_words words.  A CPU uncached read burst (the gray stub's
+ * 4-word ldm loop) keeps the SDRAM bus busy for its duration: while consecutive
+ * reads are separated by <= lcd_dma_burst_gap_ns, no LCD DMA refill happens and
+ * FIFO occupancy is drained according to elapsed virtual CPU cycles.  When the
+ * FIFO empties, words are missing; the model assumes the PL110 output shift
+ * register keeps repeating the last valid 32-bit word until the burst ends and
+ * the bus refills the FIFO.  Thus corrupted row bands follow from timing, FIFO
+ * depth and burst duration (not an arbitrary frame-compositor transform).
+ * The exact PL110 underflow output (stale word vs zero/undefined) is still an
+ * assumption to validate against the TRM/real hardware. */
 static uint32_t lcd_fid_seq;
 static uint32_t lcd_fid_underrun_frames;
-static int lcd_fid_underrun_active;
+static uint32_t lcd_fid_reads_frame;
+static uint32_t lcd_fid_frame_cycles;
+static uint32_t lcd_fid_active_words;
+static uint32_t lcd_fid_words_per_row;
+static uint32_t lcd_fid_pixels_per_word;
+static uint32_t lcd_fid_frame_start;
+static uint32_t lcd_fid_rate;
+static uint32_t lcd_fid_fifo_q8;
+static int lcd_fid_burst_active;
+static int lcd_fid_stale_valid;
+static uint32_t lcd_fid_stale_idx;
+static uint32_t lcd_fid_last_read;
+static uint16_t lcd_fid_row_stale[240];
+static uint8_t lcd_fid_row_from[240];
+static uint32_t lcd_fid_corrupt_rows;
+static uint16_t lcd_fidelity_frame[320 * 240];
+
+static uint32_t lcd_fid_cpu_rate(void) {
+    uint32_t rate = sched.clock_rates[CLOCK_CPU];
+    return rate ? rate : 90000000u;
+}
+
+static void lcd_fid_sync_rate(void) {
+    uint32_t rate = lcd_fid_cpu_rate();
+    if (rate == lcd_fid_rate)
+        return;
+    if (lcd_fid_rate) {
+        lcd_fid_frame_start = (uint32_t)((uint64_t)lcd_fid_frame_start * rate /
+                                         lcd_fid_rate);
+        lcd_fid_last_read = (uint32_t)((uint64_t)lcd_fid_last_read * rate /
+                                       lcd_fid_rate);
+    }
+    lcd_fid_rate = rate;
+}
+
+static uint32_t lcd_fid_now(void) {
+    lcd_fid_sync_rate();
+    uint32_t rate = lcd_fid_cpu_rate();
+    int64_t t = (int64_t)sched.next_cputick + (int64_t)cycle_count_delta;
+    t %= (int64_t)rate;
+    if (t < 0)
+        t += rate;
+    return (uint32_t)t;
+}
+
+static void lcd_fid_clear_rows(void) {
+    for (int i = 0; i < 240; i++) {
+        lcd_fid_row_stale[i] = 0xFFFF;
+        lcd_fid_row_from[i] = 0;
+    }
+    lcd_fid_corrupt_rows = 0;
+}
+
+static void lcd_fid_update_params(void) {
+    int pcd = 1;
+    if (!(lcd.timing[2] & (1 << 26)))
+        pcd = (lcd.timing[2] >> 27 << 5) + (lcd.timing[2] & 0x1F) + 2;
+    int htime = (lcd.timing[0] >> 24 & 0xFF) + 1
+              + (lcd.timing[0] >> 16 & 0xFF) + 1
+              + (lcd.timing[0] >>  8 & 0xFF) + 1
+              + (lcd.timing[2] >> 16 & 0x3FF) + 1;
+    int vtime = (lcd.timing[1] >> 24 & 0xFF)
+              + (lcd.timing[1] >> 16 & 0xFF)
+              + (lcd.timing[1] >> 10 & 0x3F) + 1
+              + (lcd.timing[1]       & 0x3FF) + 1;
+    uint64_t ticks12 = (uint64_t)pcd * htime * vtime;
+    uint32_t rate = lcd_fid_cpu_rate();
+    uint64_t fc = (ticks12 * rate + 6000000ull) / 12000000ull;
+    lcd_fid_frame_cycles = (fc > 0 && fc < 0xFFFFFFFFull) ? (uint32_t)fc : 0;
+    uint32_t bpp = 1u << ((lcd.control >> 1) & 7);
+    if (bpp > 16)
+        bpp = 16;
+    if (bpp < 4)
+        bpp = 4;
+    lcd_fid_pixels_per_word = 32 / bpp;
+    lcd_fid_words_per_row = 320 / lcd_fid_pixels_per_word;
+    lcd_fid_active_words = lcd_fid_words_per_row * 240;
+    if (lcd_fid_frame_cycles == 0)
+        lcd_fid_active_words = 0;
+}
+
+static uint64_t lcd_fid_idx_q8(uint32_t elapsed) {
+    if (!lcd_fid_frame_cycles || !lcd_fid_active_words)
+        return 0;
+    return (uint64_t)elapsed * lcd_fid_active_words * 256ull /
+           lcd_fid_frame_cycles;
+}
+
+static uint32_t lcd_fid_elapsed(uint32_t now) {
+    uint32_t rate = lcd_fid_cpu_rate();
+    uint32_t e = (now >= lcd_fid_frame_start)
+                   ? now - lcd_fid_frame_start
+                   : now + rate - lcd_fid_frame_start;
+    if (lcd_fid_frame_cycles && e >= lcd_fid_frame_cycles)
+        e = lcd_fid_frame_cycles - 1;
+    return e;
+}
+
+static void lcd_fid_mark_corrupt(uint32_t wstart, uint32_t wend,
+                                 uint32_t stale_idx) {
+    if (!lcd_fid_words_per_row)
+        return;
+    if (wend > lcd_fid_active_words)
+        wend = lcd_fid_active_words;
+    if (wend <= wstart)
+        return;
+    if (stale_idx > 0xFFFF)
+        stale_idx = 0xFFFF;
+    for (uint32_t w = wstart; w < wend; w++) {
+        uint32_t row = w / lcd_fid_words_per_row;
+        uint32_t colw = w % lcd_fid_words_per_row;
+        if (row >= 240)
+            break;
+        if (lcd_fid_row_stale[row] == 0xFFFF) {
+            lcd_fid_row_stale[row] = (uint16_t)stale_idx;
+            lcd_fid_row_from[row] = (uint8_t)colw;
+            lcd_fid_corrupt_rows++;
+        } else if (colw < lcd_fid_row_from[row]) {
+            lcd_fid_row_from[row] = (uint8_t)colw;
+        }
+    }
+}
+
+static void lcd_fid_drain_burst(uint32_t dt_cpu, uint32_t now) {
+    if (!lcd_fid_frame_cycles || !lcd_fid_active_words || !dt_cpu)
+        return;
+    uint32_t elapsed = lcd_fid_elapsed(now);
+    uint32_t prev_elapsed = (elapsed >= dt_cpu) ? elapsed - dt_cpu : 0;
+    uint64_t idx0_q8 = lcd_fid_idx_q8(prev_elapsed);
+    uint64_t idx1_q8 = lcd_fid_idx_q8(elapsed);
+    uint64_t consumed_q8 = (idx1_q8 > idx0_q8) ? idx1_q8 - idx0_q8 : 0;
+    if (!consumed_q8)
+        return;
+    if ((uint64_t)lcd_fid_fifo_q8 >= consumed_q8) {
+        lcd_fid_fifo_q8 -= (uint32_t)consumed_q8;
+        return;
+    }
+    uint64_t empty_q8 = idx0_q8 + lcd_fid_fifo_q8;
+    uint32_t wstart = (uint32_t)(empty_q8 >> 8);
+    uint32_t wend = (uint32_t)(idx1_q8 >> 8);
+    if (wend <= wstart)
+        wend = wstart + 1;
+    if (!lcd_fid_stale_valid) {
+        lcd_fid_stale_valid = 1;
+        lcd_fid_stale_idx = wstart > 0 ? wstart - 1 : 0;
+    }
+    lcd_fid_mark_corrupt(wstart, wend, lcd_fid_stale_idx);
+    lcd_fid_fifo_q8 = 0;
+}
 
 int lcd_fidelity_handle_read(uint32_t addr) {
     if (!fb_fidelity.lcd_dma_model)
         return 0;
     if (addr < fb_fidelity.lcd_dma_lo || addr >= fb_fidelity.lcd_dma_hi)
         return 0;
-    if (lcd.control & 1)
-        lcd_fid_reads++;
+    if (!(lcd.control & 1))
+        return 1;
+    lcd_fid_reads_frame++;
+    uint32_t now = lcd_fid_now();
+    uint32_t rate = lcd_fid_cpu_rate();
+    uint64_t gap64 = (uint64_t)fb_fidelity.lcd_dma_burst_gap_ns * rate +
+                     999999999ull;
+    uint32_t gap_limit = (uint32_t)(gap64 / 1000000000ull);
+    if (gap_limit < 1)
+        gap_limit = 1;
+    if (!lcd_fid_burst_active) {
+        lcd_fid_burst_active = 1;
+        lcd_fid_fifo_q8 = fb_fidelity.lcd_dma_fifo_words << 8;
+        lcd_fid_stale_valid = 0;
+        lcd_fid_last_read = now;
+        return 1;
+    }
+    uint32_t dt = (now >= lcd_fid_last_read)
+                    ? now - lcd_fid_last_read
+                    : now + rate - lcd_fid_last_read;
+    if (dt > gap_limit) {
+        lcd_fid_fifo_q8 = fb_fidelity.lcd_dma_fifo_words << 8;
+        lcd_fid_stale_valid = 0;
+        lcd_fid_last_read = now;
+        return 1;
+    }
+    if (dt) {
+        lcd_fid_drain_burst(dt, now);
+        lcd_fid_last_read = now;
+    }
     return 1;
 }
 
@@ -238,27 +422,34 @@ void lcd_debug_timing(uint32_t timing[4])
     timing[3] = lcd.timing[3];
 }
 
-/* Render-time corruption for a frame marked as LCD DMA FIFO underrun.  The
- * shift varies by row and frame sequence so consecutive corrupted frames
- * differ (visible flicker/misaligned ghosting) instead of a static offset. */
+/* Render rows where FIFO underrun occurred: before the first missing word the
+ * normal pixels remain; from that word to end-of-row the model repeats the
+ * last valid 32-bit word held by the controller (PL110 underflow assumption). */
 static void lcd_fidelity_apply_underrun(uint16_t *buffer) {
-    if (!fb_fidelity.lcd_dma_model || !fb_fidelity.lcd_dma_shift)
+    if (!fb_fidelity.lcd_dma_model || !lcd_fid_corrupt_rows)
         return;
-    uint16_t tmp[320];
-    int span = (int)fb_fidelity.lcd_dma_shift;
-    int mod = span * 2 + 1;
+    uint32_t ppw = lcd_fid_pixels_per_word;
+    if (ppw < 1 || ppw > 16 || !lcd_fid_words_per_row)
+        return;
+    memcpy(lcd_fidelity_frame, buffer, sizeof(lcd_fidelity_frame));
     for (int y = 0; y < 240; y++) {
-        int shift = ((y * 7 + (int)lcd_fid_seq * 5) % mod) - span;
-        if (shift == 0)
+        if (lcd_fid_row_stale[y] == 0xFFFF)
             continue;
-        uint16_t *row = buffer + y * 320;
-        memcpy(tmp, row, sizeof(tmp));
-        for (int x = 0; x < 320; x++) {
-            int sx = (x - shift) % 320;
-            if (sx < 0)
-                sx += 320;
-            row[x] = tmp[sx];
-        }
+        uint32_t sidx = lcd_fid_row_stale[y];
+        uint32_t srow = sidx / lcd_fid_words_per_row;
+        uint32_t scol = (sidx % lcd_fid_words_per_row) * ppw;
+        if (srow >= 240 || scol + ppw > 320)
+            continue;
+        uint16_t px[16];
+        memcpy(px, lcd_fidelity_frame + srow * 320 + scol,
+               ppw * sizeof(uint16_t));
+        uint32_t from = lcd_fid_row_from[y];
+        if (from >= lcd_fid_words_per_row)
+            from = 0;
+        uint16_t *dst = buffer + y * 320;
+        for (uint32_t w = from; w < lcd_fid_words_per_row; w++)
+            for (uint32_t k = 0; k < ppw; k++)
+                dst[w * ppw + k] = px[k];
     }
 }
 
@@ -367,8 +558,7 @@ void lcd_cx_draw_frame(uint16_t *buffer) {
     if(lcd.cursor_control & 1)
         lcd_draw_cursor(buffer);
 
-    if (lcd_fid_underrun_active)
-        lcd_fidelity_apply_underrun(buffer);
+    lcd_fidelity_apply_underrun(buffer);
 }
 
 static void lcd_event(int index) {
@@ -389,24 +579,33 @@ static void lcd_event(int index) {
     lcd.int_status |= 0xC;
     fidelity_trace("lcd_frame", "upbase=%08x control=%08x", lcd.framebuffer, lcd.control);
     if (fb_fidelity.lcd_dma_model) {
+        lcd_fid_sync_rate();
         lcd_fid_seq++;
-        uint32_t threshold = fb_fidelity.lcd_dma_underrun_reads;
-        int underrun = (lcd.control & 1) && lcd_fid_reads >= threshold;
-        if (underrun) {
-            lcd_fid_underrun_active = 1;
+        int first_row = -1, last_row = -1;
+        for (int i = 0; i < 240; i++) {
+            if (lcd_fid_row_stale[i] != 0xFFFF) {
+                if (first_row < 0)
+                    first_row = i;
+                last_row = i;
+            }
+        }
+        if (lcd_fid_corrupt_rows) {
             lcd_fid_underrun_frames++;
             fidelity_trace("lcd_underrun",
-                           "seq=%u reads=%u threshold=%u fifo=%u frames=%u",
-                           lcd_fid_seq, lcd_fid_reads, threshold,
+                           "seq=%u rows=%u first=%d last=%d reads=%u fifo=%u frames=%u",
+                           lcd_fid_seq, lcd_fid_corrupt_rows,
+                           first_row, last_row, lcd_fid_reads_frame,
                            fb_fidelity.lcd_dma_fifo_words,
                            lcd_fid_underrun_frames);
-        } else {
-            lcd_fid_underrun_active = 0;
         }
+        lcd_fid_clear_rows();
+        lcd_fid_reads_frame = 0;
+        lcd_fid_frame_start = sched_event_cputick;
+        lcd_fid_update_params();
     } else {
-        lcd_fid_underrun_active = 0;
+        lcd_fid_clear_rows();
+        lcd_fid_reads_frame = 0;
     }
-    lcd_fid_reads = 0;
     int_set(INT_LCD, lcd.int_status & lcd.int_mask);
 
     gif_new_frame();
@@ -415,8 +614,14 @@ static void lcd_event(int index) {
 void lcd_reset() {
     // Palette is unchanged on a reset
     memset(&lcd, 0, (char *)&lcd.palette - (char *)&lcd);
-    lcd_fid_reads = 0;
-    lcd_fid_underrun_active = 0;
+    lcd_fid_reads_frame = 0;
+    lcd_fid_burst_active = 0;
+    lcd_fid_stale_valid = 0;
+    lcd_fid_fifo_q8 = 0;
+    lcd_fid_corrupt_rows = 0;
+    lcd_fid_rate = 0;
+    lcd_fid_clear_rows();
+    lcd_fid_update_params();
     sched.items[SCHED_LCD].clock = emulate_cx ? CLOCK_12M : CLOCK_27M;
     sched.items[SCHED_LCD].second = -1;
     sched.items[SCHED_LCD].proc = lcd_event;
