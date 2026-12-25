@@ -20,6 +20,8 @@ typedef struct usb_state {
     uint32_t epsetupsr;   // +1AC
     uint32_t epsr;        // +1B8
     uint32_t epcomplete;  // +1BC
+    uint32_t usbmode;     // +1A8 (write-only on some cores; kept for readback/trace)
+    uint32_t epcr[4];     // +1C0..+1CC endpoint control
 } usb_state;
 
 typedef struct usb_setup {
