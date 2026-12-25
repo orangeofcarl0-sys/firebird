@@ -72,8 +72,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->lcd_dma_lo = 0x11FDA800u;
     cfg->lcd_dma_hi = 0x12000000u;
     cfg->lcd_dma_fifo_words = 16;
-    cfg->lcd_dma_underrun_reads = 4096;
-    cfg->lcd_dma_shift = 8;
+    cfg->lcd_dma_burst_gap_ns = 2000;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -204,11 +203,9 @@ void fidelity_init(void)
         "FB_FIDELITY_LCD_DMA_HI", fb_fidelity.lcd_dma_hi);
     fb_fidelity.lcd_dma_fifo_words = fidelity_env_u32(
         "FB_FIDELITY_LCD_FIFO_WORDS", fb_fidelity.lcd_dma_fifo_words);
-    fb_fidelity.lcd_dma_underrun_reads = fidelity_env_u32(
-        "FB_FIDELITY_LCD_UNDERRUN_READS",
-        fb_fidelity.lcd_dma_underrun_reads);
-    fb_fidelity.lcd_dma_shift = fidelity_env_u32(
-        "FB_FIDELITY_LCD_SHIFT", fb_fidelity.lcd_dma_shift);
+    fb_fidelity.lcd_dma_burst_gap_ns = fidelity_env_u32(
+        "FB_FIDELITY_LCD_BURST_GAP_NS",
+        fb_fidelity.lcd_dma_burst_gap_ns);
     fb_fidelity.uncached_lo = fidelity_env_u32(
         "FB_FIDELITY_UNCACHED_LO", fb_fidelity.uncached_lo);
     fb_fidelity.uncached_hi = fidelity_env_u32(

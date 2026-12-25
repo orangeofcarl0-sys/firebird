@@ -6,6 +6,7 @@
 #include "schedule.h"
 
 sched_state sched;
+uint32_t sched_event_cputick;
 
 static inline uint32_t muldiv(uint32_t a, uint32_t b, uint32_t c) {
 #if defined(__i386__) || defined(__x86_64__)
@@ -67,6 +68,8 @@ uint32_t sched_process_pending_events() {
         } else {
             //printf("[%8d/%8d] Event %d\n", cputick, next_cputick, next_index);
             sched.items[sched.next_index].second = -1;
+            uint32_t rate = sched.clock_rates[CLOCK_CPU];
+            sched_event_cputick = rate ? (cputick % rate) : cputick;
             sched.items[sched.next_index].proc(sched.next_index);
         }
         sched_update_next_event(cputick);
