@@ -143,6 +143,9 @@ typedef struct pmu_state {
         uint32_t disable2;
         uint32_t clocks;
         bool on_irq_enabled;
+        /* Classic PMU clock-load plausibility diagnostics (trace/counters). */
+        uint32_t clocks_suspect_count;
+        uint32_t clocks_last_suspect;
 } pmu_state;
 extern pmu_state pmu;
 

@@ -8,6 +8,7 @@
 #include "keypad.h"
 #include "flash.h"
 #include "mem.h"
+#include "fidelity.h"
 
 // Miscellaneous hardware modules deemed too trivial to get their own files
 
@@ -519,8 +520,35 @@ void misc_write(uint32_t addr, uint32_t value) {
 /* 900B0000 */
 struct pmu_state pmu;
 
+/* Distinct suspect clock loads already reported, for rate-limited warnings. */
+static uint32_t pmu_suspect_seen[8];
+static unsigned pmu_suspect_seen_count;
+
+/* Classic PMU clocks_load plausibility. Real OS 3.1 / 4.5 values include
+ * 0x00141002 (90/45/22.5 MHz reset), 0x0014000c (15/15/7.5), 0x00145002
+ * (90/15/7.5), 0x000a1002 (120/60/30) and 0x000a0004 (60/60/30). */
+static bool pmu_clocks_is_suspect(uint32_t clocks, const uint32_t rates[3]) {
+    if (emulate_cx)
+        return false; // CX firmware uses a different encoding
+    /* Known intentional boot-path values:
+     * 0x00001002: nLaunchy MODEL=0 load_OS() clock load/apply (nlaunch.c);
+     * 0x00005002: one-shot boot clock seen on clean nLaunchy 4.5 images. */
+    if (clocks == 0x00001002u || clocks == 0x00005002u)
+        return false;
+    if (clocks & 0xFFE00000u)
+        return true; // reserved high bits (e.g. 0xC0000000 from clobbered r0)
+    if (!(clocks & 0x100u) && ((clocks >> 16) & 0x1F) < 0x0A)
+        return true; // PLL request above the 240 MHz ceiling (300 - 6*N)
+    if (!rates[CLOCK_CPU] || !rates[CLOCK_AHB] || !rates[CLOCK_APB])
+        return true;
+    if (rates[CLOCK_CPU] > 132000000u || rates[CLOCK_AHB] > 66000000u)
+        return true;
+    return false;
+}
+
 void pmu_reset(void) {
     memset(&pmu, 0, sizeof pmu);
+    pmu_suspect_seen_count = 0;
     // No idea what the clock speeds should actually be on reset,
     // but we have to set them to something
     pmu.clocks = pmu.clocks_load = emulate_cx ? 0x0F1002 : 0x141002;
@@ -573,6 +601,29 @@ void pmu_write(uint32_t addr, uint32_t value) {
                 new_rates[CLOCK_CPU] = base / cpudiv;
                 new_rates[CLOCK_AHB] = new_rates[CLOCK_CPU] / ahbdiv;
                 new_rates[CLOCK_APB] = new_rates[CLOCK_AHB] / 2;
+                if (pmu_clocks_is_suspect(clocks, new_rates)) {
+                    pmu.clocks_suspect_count++;
+                    pmu.clocks_last_suspect = clocks;
+                    bool first = true;
+                    unsigned i;
+                    for (i = 0; i < pmu_suspect_seen_count; i++) {
+                        if (pmu_suspect_seen[i] == clocks) {
+                            first = false;
+                            break;
+                        }
+                    }
+                    if (first && pmu_suspect_seen_count < 8)
+                        pmu_suspect_seen[pmu_suspect_seen_count++] = clocks;
+                    if (first || (pmu.clocks_suspect_count % 1024) == 0) {
+                        warn("PMU: suspicious clocks_load %08x (CPU=%u AHB=%u APB=%u, count=%u)",
+                             clocks, new_rates[CLOCK_CPU], new_rates[CLOCK_AHB],
+                             new_rates[CLOCK_APB], pmu.clocks_suspect_count);
+                        fidelity_trace("pmu_clocks_suspect",
+                                       "load=%08x cpu=%u ahb=%u apb=%u count=%u",
+                                       clocks, new_rates[CLOCK_CPU], new_rates[CLOCK_AHB],
+                                       new_rates[CLOCK_APB], pmu.clocks_suspect_count);
+                    }
+                }
                 sched_set_clocks(3, new_rates);
                 //warn("Changed clock speeds: %u %u %u", new_rates[0], new_rates[1], new_rates[2]);
                 pmu.clocks = clocks;

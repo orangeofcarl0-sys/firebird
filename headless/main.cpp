@@ -300,9 +300,11 @@ static void control_handle_line(const std::string &line)
         fidelity_snapshot(buf, sizeof(buf));
         control_reply("FIDELITY %s\n", buf);
     } else if (line == "pmuinfo") {
-        control_reply("PMU clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d\n",
-                      pmu.clocks, pmu.wake_mask, pmu.disable, pmu.disable2,
-                      pmu.on_irq_enabled ? 1 : 0);
+        control_reply("PMU clocks_load=%08x clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d suspect=%u last_suspect=%08x\n",
+                      pmu.clocks_load, pmu.clocks, pmu.wake_mask,
+                      pmu.disable, pmu.disable2,
+                      pmu.on_irq_enabled ? 1 : 0,
+                      pmu.clocks_suspect_count, pmu.clocks_last_suspect);
     } else if (line == "deskeylog") {
         uint32_t offs[64], vals[64];
         unsigned n;
