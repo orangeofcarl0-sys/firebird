@@ -82,6 +82,22 @@ void usb_bus_reset_off() {
 
 static void usb_prime(struct usb_qh *qh, uint32_t epbit) {
     uint32_t tda = qh->overlay.next_td;
+    /* Boot loaders such as boot2 1.4 prime an endpoint with the overlay
+     * next-dTD pointer terminated and the active dTD address in the QH
+     * current-dTD field.  Only fall back when that current dTD is aligned
+     * and active, so a stale completed TD is never re-primed. */
+    if (tda == 1) {
+        uint32_t cur = qh->current_td;
+        if (cur && !(cur & 0x1F)) {
+            struct usb_td *cur_td = (struct usb_td *)(intptr_t)phys_mem_ptr(cur, 0x1C);
+            if (cur_td && (cur_td->flags & 0x80)) {
+                tda = cur;
+                fidelity_trace("usb_prime_current_td",
+                               "epbit=%x td=%08x flags=%08x",
+                               epbit, tda, cur_td->flags);
+            }
+        }
+    }
     if (tda & 0x1F)
         error("USB: TD not 32-byte aligned");
     struct usb_td *td = (struct usb_td *)(intptr_t)phys_mem_ptr(tda, 0x1C);
@@ -309,8 +325,7 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                                    usb.epcr[ep], usb.usbmode);
 
                     usblink_complete_send(ep);
-                    if (ep == 1)
-                        usbhost_try_send();
+                    usbhost_try_send_ep(ep);
                 }
                 if (value & (0x10000 << ep)) {
                     //printf("Priming endpoint %d for transmit\n", ep);

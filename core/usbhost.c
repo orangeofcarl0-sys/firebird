@@ -21,9 +21,12 @@ static uint32_t cfg_desc_len;
 static uint8_t ep0_tmp[2048];
 static uint32_t ep0_tmp_len;
 static bool host_mode;
-static uint8_t pending_out[2048];
-static uint32_t pending_out_len;
-static bool pending_out_valid;
+#define USBHOST_BULK_EPS 4
+static struct {
+    uint8_t data[2048];
+    uint32_t len;
+    bool valid;
+} pending_out[USBHOST_BULK_EPS];
 
 #define RXQ_FRAMES 16
 struct rx_frame {
@@ -62,8 +65,7 @@ void usbhost_reset(void)
     host_mode = false;
     rx_head = rx_tail = 0;
     ep0_head = ep0_tail = 0;
-    pending_out_len = 0;
-    pending_out_valid = false;
+    memset(pending_out, 0, sizeof(pending_out));
 }
 
 bool usbhost_start_enum(void)
@@ -203,7 +205,7 @@ bool usbhost_ep0_in(int ep, const void *buf, uint32_t size)
 
 bool usbhost_ep_in(int ep, const void *buf, uint32_t size)
 {
-    if (!host_mode || ep != 1)
+    if (!host_mode || ep < 1 || ep >= USBHOST_BULK_EPS)
         return false;
 
     unsigned next = (rx_head + 1) % RXQ_FRAMES;
@@ -219,30 +221,41 @@ bool usbhost_ep_in(int ep, const void *buf, uint32_t size)
     return true;
 }
 
+bool usbhost_try_send_ep(int ep)
+{
+    if (!host_mode || ep < 1 || ep >= USBHOST_BULK_EPS)
+        return false;
+    if (!pending_out[ep].valid || !(usb.epsr & (1u << ep)))
+        return false;
+    usb_receive_packet(ep, pending_out[ep].data, pending_out[ep].len);
+    pending_out[ep].valid = false;
+    return true;
+}
+
 bool usbhost_try_send(void)
 {
-    if (!host_mode || !pending_out_valid || !(usb.epsr & (1 << 1)))
-        return false;
-    usb_receive_packet(1, pending_out, pending_out_len);
-    pending_out_valid = false;
-    return true;
+    return usbhost_try_send_ep(1);
+}
+
+int usbhost_bulk_out_ep(int ep, const void *data, uint32_t size)
+{
+    if (!host_mode || ep < 1 || ep >= USBHOST_BULK_EPS)
+        return -32;
+    if (size > sizeof(pending_out[ep].data))
+        return -32;
+    if (usb.epsr & (1u << ep))
+        return usb_receive_packet(ep, data, size);
+    /* Endpoint not primed yet: queue one packet and deliver it on EPPRIME. */
+    if (data && size)
+        memcpy(pending_out[ep].data, data, size);
+    pending_out[ep].len = size;
+    pending_out[ep].valid = true;
+    return 0;
 }
 
 int usbhost_bulk_out(const void *data, uint32_t size)
 {
-    if (!host_mode)
-        return -32;
-    if (size > sizeof(pending_out))
-        return -32;
-    if (usb.epsr & (1 << 1)) {
-        return usb_receive_packet(1, data, size);
-    }
-    /* Endpoint not primed yet: queue one packet and deliver it on EPPRIME. */
-    if (data && size)
-        memcpy(pending_out, data, size);
-    pending_out_len = size;
-    pending_out_valid = true;
-    return 0;
+    return usbhost_bulk_out_ep(1, data, size);
 }
 
 bool usbhost_bulk_in(uint8_t *buf, uint32_t *size)
