@@ -520,8 +520,8 @@ void misc_write(uint32_t addr, uint32_t value) {
 /* 900B0000 */
 struct pmu_state pmu;
 
-/* Distinct suspect clock loads already reported, for rate-limited warnings. */
-static uint32_t pmu_suspect_seen[8];
+/* Distinct suspect clock loads already reported (warn once per value). */
+static uint32_t pmu_suspect_seen[16];
 static unsigned pmu_suspect_seen_count;
 
 /* Classic PMU clocks_load plausibility. Real OS 3.1 / 4.5 values include
@@ -612,9 +612,9 @@ void pmu_write(uint32_t addr, uint32_t value) {
                             break;
                         }
                     }
-                    if (first && pmu_suspect_seen_count < 8)
-                        pmu_suspect_seen[pmu_suspect_seen_count++] = clocks;
-                    if (first || (pmu.clocks_suspect_count % 1024) == 0) {
+                    if (first) {
+                        if (pmu_suspect_seen_count < 16)
+                            pmu_suspect_seen[pmu_suspect_seen_count++] = clocks;
                         warn("PMU: suspicious clocks_load %08x (CPU=%u AHB=%u APB=%u, count=%u)",
                              clocks, new_rates[CLOCK_CPU], new_rates[CLOCK_AHB],
                              new_rates[CLOCK_APB], pmu.clocks_suspect_count);

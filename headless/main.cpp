@@ -719,6 +719,7 @@ static const char OPT_PRINT_ON_WARN[]      = "--print-on-warn";
 static const char OPT_DIAGS[]              = "--diags";
 static const char OPT_PORT_GDB[]           = "--port-gdb";
 static const char OPT_CONTROL_PORT[]       = "--control-port";
+static const char OPT_CONTROL_WAIT_MS[]    = "--control-wait-ms";
 static const char OPT_HELP[]               = "--help";
 static const uint32_t default_rampayload_base = 0x10000000;
 
@@ -743,6 +744,7 @@ void show_help_menu(void)
 	fprintf(stderr, "  %-24s Use diagnostics boot order\n", OPT_DIAGS);
 	fprintf(stderr, "  %-24s Listen for a GDB stub on this TCP port\n", OPT_PORT_GDB);
 	fprintf(stderr, "  %-24s Listen for headless control commands (key/screen/status)\n", OPT_CONTROL_PORT);
+	fprintf(stderr, "  %-24s Process control commands for N ms before boot (key hold tests)\n", OPT_CONTROL_WAIT_MS);
 }
 
 int main(int argc, char *argv[])
@@ -753,6 +755,7 @@ int main(int argc, char *argv[])
 	uint32_t rampayload_base = default_rampayload_base;
 	unsigned port_gdb = 0;
 	int usbip_port = 0;
+	int control_wait_ms = 0;
 
 	for(int argi = 1; argi < argc; ++argi)
 	{
@@ -788,6 +791,8 @@ int main(int argc, char *argv[])
 			port_gdb = (unsigned)strtoul(argv[++argi], nullptr, 0);
 		else if(strcmp(argv[argi], OPT_CONTROL_PORT) == 0)
 			control_port = (int)strtol(argv[++argi], nullptr, 0);
+		else if(strcmp(argv[argi], OPT_CONTROL_WAIT_MS) == 0)
+			control_wait_ms = (int)strtol(argv[++argi], nullptr, 0);
 		else if (strcmp(argv[argi], OPT_HELP) == 0)
 		{
 			show_help_menu();
@@ -909,6 +914,18 @@ int main(int argc, char *argv[])
 
 		// Jump to payload
 		arm.reg[15] = rampayload_base;
+	}
+
+	/* Opt-in pre-boot control window: lets tests hold keypad keys before
+	 * Boot1 scans them (normal turbo emulation can pass the scan before the
+	 * host control socket has even connected). */
+	if (control_wait_ms > 0) {
+		auto wait_end = std::chrono::steady_clock::now() +
+		                std::chrono::milliseconds(control_wait_ms);
+		while (std::chrono::steady_clock::now() < wait_end) {
+			control_poll();
+			usleep(1000);
+		}
 	}
 
 	turbo_mode = getenv("FB_HEADLESS_REALTIME") == nullptr;

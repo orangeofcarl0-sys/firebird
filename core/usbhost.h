@@ -41,8 +41,10 @@ bool usbhost_control_setup(const void *setup8);
 bool usbhost_ep0_send_out(const void *data, uint32_t size);
 bool usbhost_ep0_read(uint8_t *buf, uint32_t *size);
 
-/* Raw bulk endpoint 1 (the only bulk endpoint in the device descriptor). */
+/* Raw bulk OUT endpoints (OS4.5 uses EP1 OUT; boot2 1.4 uses EP2 OUT). */
+int usbhost_bulk_out_ep(int ep, const void *data, uint32_t size);
 int usbhost_bulk_out(const void *data, uint32_t size);
+bool usbhost_try_send_ep(int ep);
 bool usbhost_try_send(void);
 /* Returns the next captured IN frame, or false if the queue is empty. */
 bool usbhost_bulk_in(uint8_t *buf, uint32_t *size);
