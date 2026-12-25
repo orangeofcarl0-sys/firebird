@@ -36,6 +36,7 @@ void usb_reset() {
     usb.usbcmd = 0x80000;
     usb.portsc = 0xEC000004;
     usb.otgsc = 0x0F20; // 1120 if nothing plugged in
+    usb.epcr[0] = 0x800080; // EPCR0 reset value (control endpoint)
     usb_int_check();
     usblink_reset();
     usbhost_reset();
@@ -222,21 +223,22 @@ uint32_t usb_read_word(uint32_t addr) {
         case 0x158: return usb.eplistaddr;
         case 0x184: return usb.portsc;
         case 0x1A4: return usb.otgsc;
-        case 0x1A8: if (!emulate_cx) break; return 0; //fixme
+        case 0x1A8: return usb.usbmode; // USBMODE
         case 0x1AC: return usb.epsetupsr;
         case 0x1B0: return 0; // EPPRIME
         case 0x1B4: return 0; // EPFLUSH
         case 0x1B8: return usb.epsr;
         case 0x1BC: return usb.epcomplete;
-        case 0x1C0: return 0x800080; // EPCR0
-        case 0x1C4: return 0; // EPCR1
-        case 0x1C8: return 0; // EPCR2
-        case 0x1CC: return 0; // EPCR3
+        case 0x1C0: return usb.epcr[0]; // EPCR0
+        case 0x1C4: return usb.epcr[1]; // EPCR1
+        case 0x1C8: return usb.epcr[2]; // EPCR2
+        case 0x1CC: return usb.epcr[3]; // EPCR3
     }
     return bad_read_word(addr);
 }
 void usb_write_word(uint32_t addr, uint32_t value) {
     //printf("[usb write %08x %08x]\n", addr, value);
+    fidelity_trace("usb_regw", "off=%03x value=%08x", addr & 0x1FF, value);
     switch (addr & 0x1FF) {
         /* Device/host timer registers */
         case 0x080: return; // used by diags
@@ -273,6 +275,8 @@ void usb_write_word(uint32_t addr, uint32_t value) {
             usb_int_check();
             return;
         case 0x1A8: // USBMODE
+            usb.usbmode = value;
+            fidelity_trace("usb_usbmode", "value=%08x", value);
             return;
         case 0x1AC: // EPSETUPSR
             usb.epsetupsr &= ~value;
@@ -296,6 +300,13 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                         continue;
                     }
                     usb_prime(qh, 1 << ep);
+                    fidelity_trace("usb_qh_rx",
+                                   "ep=%d cap=%08x ov_next=%08x ov_flags=%08x buf=%08x,%08x,%08x,%08x,%08x epcr=%08x usbmode=%08x",
+                                   ep, qh->flags, qh->overlay.next_td,
+                                   qh->overlay.flags, qh->overlay.bufptr[0],
+                                   qh->overlay.bufptr[1], qh->overlay.bufptr[2],
+                                   qh->overlay.bufptr[3], qh->overlay.bufptr[4],
+                                   usb.epcr[ep], usb.usbmode);
 
                     usblink_complete_send(ep);
                     if (ep == 1)
@@ -309,9 +320,22 @@ void usb_write_word(uint32_t addr, uint32_t value) {
 
                     do {
                         usb_prime(qh, 0x10000 << ep);
+                        fidelity_trace("usb_qh_tx",
+                                       "ep=%d cap=%08x ov_next=%08x ov_flags=%08x buf0=%08x epcr=%08x usbmode=%08x",
+                                       ep, qh->flags, qh->overlay.next_td,
+                                       qh->overlay.flags, qh->overlay.bufptr[0],
+                                       usb.epcr[ep], usb.usbmode);
 
                         uint32_t size = qh->overlay.flags >> 16 & 0x7FFF;
                         uint8_t *buf = (uint8_t*)(intptr_t)phys_mem_ptr(qh->overlay.bufptr[0], size);
+                        if (ep == 0 && buf && size > 0 && size <= 64) {
+                            char hex[3 * 64 + 1];
+                            uint32_t i;
+                            for (i = 0; i < size; i++)
+                                snprintf(hex + i * 3, 4, "%02x ", buf[i]);
+                            hex[size * 3] = '\0';
+                            fidelity_trace("usb_ep0_tx", "len=%u data=%s", size, hex);
+                        }
                         if (!usbhost_ep0_in(ep, buf, size) &&
                             !usbhost_ep_in(ep, buf, size))
                             usblink_receive(ep, buf, size);
@@ -335,6 +359,8 @@ void usb_write_word(uint32_t addr, uint32_t value) {
         case 0x1C4: // EPCR1
         case 0x1C8: // EPCR2
         case 0x1CC: // EPCR3
+            usb.epcr[(addr >> 2) & 3] = value;
+            fidelity_trace("usb_epcr", "n=%u value=%08x", (addr >> 2) & 3, value);
             return;
     }
     bad_write_word(addr, value);
