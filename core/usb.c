@@ -80,8 +80,16 @@ void usb_bus_reset_off() {
     usb_int_check();
 }
 
-static void usb_prime(struct usb_qh *qh, uint32_t epbit) {
+static bool usb_prime(struct usb_qh *qh, uint32_t epbit) {
     uint32_t tda = qh->overlay.next_td;
+    /* ChipIdea device mode accepts a prime only when the endpoint direction
+     * is not already primed and the dTD is active.  Ignoring redundant or
+     * inactive primes mirrors hardware instead of overwriting the active
+     * QH overlay; firmware bugs that double-prime remain visible in trace. */
+    if (usb.epsr & epbit) {
+        fidelity_trace("usb_prime_ignored", "epbit=%x reason=primed", epbit);
+        return false;
+    }
     /* Boot loaders such as boot2 1.4 prime an endpoint with the overlay
      * next-dTD pointer terminated and the active dTD address in the QH
      * current-dTD field.  Only fall back when that current dTD is aligned
@@ -98,15 +106,28 @@ static void usb_prime(struct usb_qh *qh, uint32_t epbit) {
             }
         }
     }
-    if (tda & 0x1F)
-        error("USB: TD not 32-byte aligned");
+    if (!tda || (tda & 0x1F)) {
+        fidelity_trace("usb_prime_ignored",
+                       "epbit=%x reason=bad_td ptr=%08x", epbit, tda);
+        return false;
+    }
     struct usb_td *td = (struct usb_td *)(intptr_t)phys_mem_ptr(tda, 0x1C);
-    if (!td)
-        error("USB: bad TD");
+    if (!td) {
+        fidelity_trace("usb_prime_ignored",
+                       "epbit=%x reason=unmapped_td ptr=%08x", epbit, tda);
+        return false;
+    }
+    if (!(td->flags & 0x80)) {
+        fidelity_trace("usb_prime_ignored",
+                       "epbit=%x reason=inactive td=%08x flags=%08x",
+                       epbit, tda, td->flags);
+        return false;
+    }
 
     qh->current_td = tda;
     memcpy(&qh->overlay, td, 0x1C);
     usb.epsr |= epbit;
+    return true;
 }
 
 static uint64_t usb_td_error_count;
@@ -315,17 +336,18 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                                        (unsigned long long)usb_rx_prime_count);
                         continue;
                     }
-                    usb_prime(qh, 1 << ep);
-                    fidelity_trace("usb_qh_rx",
-                                   "ep=%d cap=%08x ov_next=%08x ov_flags=%08x buf=%08x,%08x,%08x,%08x,%08x epcr=%08x usbmode=%08x",
-                                   ep, qh->flags, qh->overlay.next_td,
-                                   qh->overlay.flags, qh->overlay.bufptr[0],
-                                   qh->overlay.bufptr[1], qh->overlay.bufptr[2],
-                                   qh->overlay.bufptr[3], qh->overlay.bufptr[4],
-                                   usb.epcr[ep], usb.usbmode);
+                    if (usb_prime(qh, 1 << ep)) {
+                        fidelity_trace("usb_qh_rx",
+                                       "ep=%d cap=%08x ov_next=%08x ov_flags=%08x buf=%08x,%08x,%08x,%08x,%08x epcr=%08x usbmode=%08x",
+                                       ep, qh->flags, qh->overlay.next_td,
+                                       qh->overlay.flags, qh->overlay.bufptr[0],
+                                       qh->overlay.bufptr[1], qh->overlay.bufptr[2],
+                                       qh->overlay.bufptr[3], qh->overlay.bufptr[4],
+                                       usb.epcr[ep], usb.usbmode);
 
-                    usblink_complete_send(ep);
-                    usbhost_try_send_ep(ep);
+                        usblink_complete_send(ep);
+                        usbhost_try_send_ep(ep);
+                    }
                 }
                 if (value & (0x10000 << ep)) {
                     //printf("Priming endpoint %d for transmit\n", ep);
@@ -334,7 +356,8 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                         error("USB: bad QH");
 
                     do {
-                        usb_prime(qh, 0x10000 << ep);
+                        if (!usb_prime(qh, 0x10000 << ep))
+                            break;
                         fidelity_trace("usb_qh_tx",
                                        "ep=%d cap=%08x ov_next=%08x ov_flags=%08x buf0=%08x epcr=%08x usbmode=%08x",
                                        ep, qh->flags, qh->overlay.next_td,
@@ -356,6 +379,11 @@ void usb_write_word(uint32_t addr, uint32_t value) {
                             usblink_receive(ep, buf, size);
 
                         usb_complete(qh, 0x10000 << ep, size);
+                        /* A control-read data stage is followed by the host
+                         * status OUT ZLP; complete it now if firmware already
+                         * primed EP0 RX, otherwise it is delivered on prime. */
+                        if (ep == 0)
+                            usbhost_try_send_ep(0);
                     } while(!(qh->overlay.next_td & 1));
                 }
             }

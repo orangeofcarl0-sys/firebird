@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "emu.h"
+#include "fidelity.h"
 #include "usb.h"
 #include "usbhost.h"
 
@@ -21,6 +22,11 @@ static uint32_t cfg_desc_len;
 static uint8_t ep0_tmp[2048];
 static uint32_t ep0_tmp_len;
 static bool host_mode;
+/* Control-read status stage: after the host consumes the device's IN data
+ * it sends a zero-length OUT packet on EP0.  Hardware completes the RX
+ * status dTD when firmware primes it, so keep the ZLP pending until EPPRIME
+ * finds the endpoint ready. */
+static bool ep0_status_out_pending;
 #define USBHOST_BULK_EPS 4
 static struct {
     uint8_t data[2048];
@@ -63,6 +69,7 @@ void usbhost_reset(void)
     ticks = wait_ticks = 0;
     dev_desc_len = cfg_desc_len = ep0_tmp_len = 0;
     host_mode = false;
+    ep0_status_out_pending = false;
     rx_head = rx_tail = 0;
     ep0_head = ep0_tail = 0;
     memset(pending_out, 0, sizeof(pending_out));
@@ -160,6 +167,9 @@ bool usbhost_ep0_in(int ep, const void *buf, uint32_t size)
         size = sizeof(ep0_tmp);
     memcpy(ep0_tmp, buf, size);
     ep0_tmp_len = size;
+    /* Data stage consumed: the host will send the control-read status ZLP
+     * once the device primes EP0 RX. */
+    ep0_status_out_pending = true;
 
     switch (state) {
         case USBHOST_GET_DEV_DESC8: {
@@ -223,8 +233,16 @@ bool usbhost_ep_in(int ep, const void *buf, uint32_t size)
 
 bool usbhost_try_send_ep(int ep)
 {
-    if (!host_mode || ep < 1 || ep >= USBHOST_BULK_EPS)
+    if (!host_mode || ep < 0 || ep >= USBHOST_BULK_EPS)
         return false;
+    if (ep == 0) {
+        if (!ep0_status_out_pending || !(usb.epsr & 1u))
+            return false;
+        ep0_status_out_pending = false;
+        fidelity_trace("usb_ep0_status_out", "size=0");
+        usb_receive_packet(0, NULL, 0);
+        return true;
+    }
     if (!pending_out[ep].valid || !(usb.epsr & (1u << ep)))
         return false;
     usb_receive_packet(ep, pending_out[ep].data, pending_out[ep].len);
