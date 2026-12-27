@@ -15,13 +15,14 @@
 #define RF_EXEC_BREAKPOINT   4
 #define RF_EXEC_DEBUG_NEXT   8
 #define RF_CODE_TRANSLATED   32
+#define RF_CODE_EXECUTED     16
 #define RF_CODE_NO_TRANSLATE 64
 #define RF_READ_ONLY         128
 #define RF_ARMLOADER_CB      256
 #define RFS_TRANSLATION_INDEX 9
 
 #define DO_READ_ACTION (RF_READ_BREAKPOINT)
-#define DO_WRITE_ACTION (RF_WRITE_BREAKPOINT | RF_CODE_TRANSLATED | RF_CODE_NO_TRANSLATE)
+#define DO_WRITE_ACTION (RF_WRITE_BREAKPOINT | RF_CODE_TRANSLATED | RF_CODE_NO_TRANSLATE | RF_CODE_EXECUTED)
 
 translation_enter: .global translation_enter
     push    %rbp
@@ -211,7 +212,9 @@ read_word_asm: .global read_word_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rwa_miss
-    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     rwa_action
     movl    (%rax, %rdi), %eax
     ret
@@ -248,7 +251,9 @@ write_word_asm: .global write_word_asm
     test    $3, %rax
     jnz     wwa_miss
     movl    %esi, (%rax, %rdi)
-    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     write_action_asm_w
     ret
 wwa_miss:
@@ -268,7 +273,9 @@ read_half_asm: .global read_half_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rha_miss
-    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     rha_action
     movzwl  (%rax, %rdi), %eax
     ret
@@ -306,7 +313,9 @@ write_half_asm: .global write_half_asm
     test    $3, %rax
     jnz     wha_miss
     movw    %si, (%rax, %rdi)
-    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     write_action_asm_h
     ret
 wha_miss:
@@ -325,7 +334,9 @@ read_byte_asm: .global read_byte_asm
     mov     (%r8, %rax, 8), %rax
     test    $3, %rax
     jnz     rba_miss
-    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_READ_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     rba_action
     movzb   (%rax, %rdi), %rax
     ret
@@ -364,7 +375,9 @@ write_byte_asm: .global write_byte_asm
     xchg    %rsi, %rdx // Can't use %rsi directly
     movb    %dl, (%rax, %rdi)
     xchg    %rsi, %rdx
-    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
+    mov     %rdi, %r8
+    and     $-4, %r8
+    testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %r8)
     jnz     write_action_asm_b
     ret
 wba_miss:
