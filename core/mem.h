@@ -54,8 +54,8 @@ void bad_write_byte(uint32_t addr, uint8_t value);
 void bad_write_half(uint32_t addr, uint16_t value);
 void bad_write_word(uint32_t addr, uint32_t value);
 
-void SYSVABI write_action(void *ptr, uint32_t value, uint32_t width) __asm__("write_action");
-void SYSVABI read_action(void *ptr, uint32_t width) __asm__("read_action");
+void SYSVABI write_action(void *ptr, uint32_t value, uint32_t width, uint32_t mva) __asm__("write_action");
+void SYSVABI read_action(void *ptr, uint32_t width, uint32_t mva) __asm__("read_action");
 
 /* Optional physical read-page tracker (research; off by default). */
 extern uint32_t rdwatch_lo, rdwatch_hi;

@@ -225,6 +225,7 @@ rwa_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     (%rsp), %rdx
     mov     $4, %esi
     call    read_action
     pop     %rdi
@@ -286,6 +287,7 @@ rha_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     (%rsp), %rdx
     mov     $2, %esi
     call    read_action
     pop     %rdi
@@ -347,6 +349,7 @@ rba_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     (%rsp), %rdx
     mov     $1, %esi
     call    read_action
     pop     %rdi
@@ -389,27 +392,30 @@ wba_miss:
     ret
 
 write_action_asm_w:
-    add     %rax, %rdi
     push    %rdx
     push    %rcx
+    mov     %edi, %ecx
+    add     %rax, %rdi
     mov     $4, %edx
     call    write_action
     pop     %rcx
     pop     %rdx
     ret
 write_action_asm_h:
-    add     %rax, %rdi
     push    %rdx
     push    %rcx
+    mov     %edi, %ecx
+    add     %rax, %rdi
     mov     $2, %edx
     call    write_action
     pop     %rcx
     pop     %rdx
     ret
 write_action_asm_b:
-    add     %rax, %rdi
     push    %rdx
     push    %rcx
+    mov     %edi, %ecx
+    add     %rax, %rdi
     mov     $1, %edx
     call    write_action
     pop     %rcx

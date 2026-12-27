@@ -171,11 +171,11 @@ static int fidelity_uncached_access(uint32_t addr) {
     return 1;
 }
 
-SYSVABI void read_action(void *ptr, uint32_t width) {
+SYSVABI void read_action(void *ptr, uint32_t width, uint32_t mva) {
     uint32_t addr = phys_mem_addr(ptr);
     if (rdwatch_active && addr >= rdwatch_lo && addr < rdwatch_hi) {
         if (fb_fidelity.bus_model)
-            fidelity_bus_access(addr, width, 0);
+            fidelity_bus_access_mva(addr, mva, width, 0);
         uint32_t page = (addr - rdwatch_lo) >> 12;
         rdwatch_bmp[page >> 3] |= (uint8_t)(1u << (page & 7));
         uint32_t page_pa = rdwatch_lo + (page << 12);
@@ -188,7 +188,7 @@ SYSVABI void read_action(void *ptr, uint32_t width) {
     }
     int fid_read = 0;
     if (fb_fidelity.bus_model) {
-        fidelity_bus_access(addr, width, 0);
+        fidelity_bus_access_mva(addr, mva, width, 0);
         fid_read = 1;
     } else {
         fid_read = fidelity_uncached_access(addr);
@@ -202,12 +202,12 @@ SYSVABI void read_action(void *ptr, uint32_t width) {
     debugger(DBG_READ_BREAKPOINT, addr);
 }
 
-SYSVABI void write_action(void *ptr, uint32_t value, uint32_t width) {
+SYSVABI void write_action(void *ptr, uint32_t value, uint32_t width, uint32_t mva) {
     (void)value;
     uint32_t addr = phys_mem_addr(ptr);
     uint32_t *flags = &RAM_FLAGS((size_t)ptr & ~3);
     if (fb_fidelity.bus_model)
-        fidelity_bus_access(addr, width, 1);
+        fidelity_bus_access_mva(addr, mva, width, 1);
     if (*flags & RF_WRITE_BREAKPOINT) {
         if (!fb_fidelity.bus_model) {
             if (!gdb_connected)
@@ -230,19 +230,19 @@ SYSVABI void write_action(void *ptr, uint32_t value, uint32_t width) {
 uint8_t memory_read_byte(uint32_t addr) {
     uint8_t *ptr = phys_mem_ptr(addr, 1);
     if (!ptr) return bad_read_byte(addr);
-    if (RAM_FLAGS((size_t)ptr & ~3) & DO_READ_ACTION) read_action(ptr, 1);
+    if (RAM_FLAGS((size_t)ptr & ~3) & DO_READ_ACTION) read_action(ptr, 1, addr);
     return *ptr;
 }
 uint16_t memory_read_half(uint32_t addr) {
     uint16_t *ptr = phys_mem_ptr(addr, 2);
     if (!ptr) return bad_read_half(addr);
-    if (RAM_FLAGS((size_t)ptr & ~3) & DO_READ_ACTION) read_action(ptr, 2);
+    if (RAM_FLAGS((size_t)ptr & ~3) & DO_READ_ACTION) read_action(ptr, 2, addr);
     return *ptr;
 }
 uint32_t memory_read_word(uint32_t addr) {
     uint32_t *ptr = phys_mem_ptr(addr, 4);
     if (!ptr) return bad_read_word(addr);
-    if (RAM_FLAGS(ptr) & DO_READ_ACTION) read_action(ptr, 4);
+    if (RAM_FLAGS(ptr) & DO_READ_ACTION) read_action(ptr, 4, addr);
     return *ptr;
 }
 void memory_write_byte(uint32_t addr, uint8_t value) {
@@ -250,7 +250,7 @@ void memory_write_byte(uint32_t addr, uint8_t value) {
     if (!ptr) { bad_write_byte(addr, value); return; }
     uint32_t flags = RAM_FLAGS((size_t)ptr & ~3);
     if (flags & RF_READ_ONLY) { bad_write_byte(addr, value); return; }
-    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 1);
+    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 1, addr);
     *ptr = value;
 }
 void memory_write_half(uint32_t addr, uint16_t value) {
@@ -258,7 +258,7 @@ void memory_write_half(uint32_t addr, uint16_t value) {
     if (!ptr) { bad_write_half(addr, value); return; }
     uint32_t flags = RAM_FLAGS((size_t)ptr & ~3);
     if (flags & RF_READ_ONLY) { bad_write_half(addr, value); return; }
-    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 2);
+    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 2, addr);
     *ptr = value;
 }
 void memory_write_word(uint32_t addr, uint32_t value) {
@@ -266,7 +266,7 @@ void memory_write_word(uint32_t addr, uint32_t value) {
     if (!ptr) { bad_write_word(addr, value); return; }
     uint32_t flags = RAM_FLAGS(ptr);
     if (flags & RF_READ_ONLY) { bad_write_word(addr, value); return; }
-    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 4);
+    if (flags & DO_WRITE_ACTION) write_action(ptr, value, 4, addr);
     *ptr = value;
 }
 
@@ -308,27 +308,27 @@ void apb_write_word(uint32_t addr, uint32_t value) {
 }
 
 uint32_t FASTCALL mmio_read_byte(uint32_t addr) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 1, 0);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 1, 0);
     return read_byte_map[addr >> 26](addr);
 }
 uint32_t FASTCALL mmio_read_half(uint32_t addr) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 2, 0);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 2, 0);
     return read_half_map[addr >> 26](addr);
 }
 uint32_t FASTCALL mmio_read_word(uint32_t addr) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 4, 0);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 4, 0);
     return read_word_map[addr >> 26](addr);
 }
 void FASTCALL mmio_write_byte(uint32_t addr, uint32_t value) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 1, 1);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 1, 1);
     write_byte_map[addr >> 26](addr, value);
 }
 void FASTCALL mmio_write_half(uint32_t addr, uint32_t value) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 2, 1);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 2, 1);
     write_half_map[addr >> 26](addr, value);
 }
 void FASTCALL mmio_write_word(uint32_t addr, uint32_t value) {
-    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 4, 1);
+    if (fb_fidelity.bus_model) fidelity_bus_access_mva(addr, addr, 4, 1);
     write_word_map[addr >> 26](addr, value);
 }
 

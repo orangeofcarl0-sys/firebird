@@ -273,36 +273,28 @@ static void fidelity_bus_sync_mmu(void)
     }
     for (uint32_t i = 0; i < 0x1000; i++) {
         uint32_t e = mmu_translation_table[i];
+        uint32_t vbase = i << 20;
         if ((e & 3) == 2) { /* 1 MiB section */
-            fidelity_bus_mmu_map(e & 0xFFF00000u, 0x100000u,
-                                 (e >> 3) & 1, (e >> 2) & 1);
-        } else if ((e & 3) == 1) { /* coarse page table */
+            fidelity_bus_mmu_map_va(vbase, 0x100000u,
+                                    (e >> 3) & 1, (e >> 2) & 1);
+        } else if ((e & 3) == 1) { /* coarse page table: 256 x 4 KiB VA slots */
             uint32_t *t = (uint32_t *)(intptr_t)phys_mem_ptr(e & 0xFFFFFC00u, 0x400);
             if (!t) continue;
             for (uint32_t j = 0; j < 256; j++) {
                 uint32_t pe = t[j];
-                if ((pe & 3) == 2) { /* 4 KiB small page */
-                    fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
-                } else if ((pe & 3) == 1) { /* 64 KiB large page */
-                    fidelity_bus_mmu_map(pe & 0xFFFF0000u, 0x10000u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                if ((pe & 3) == 2 || (pe & 3) == 1) {
+                    fidelity_bus_mmu_map_va(vbase | (j << 12), 0x1000u,
+                                            (pe >> 3) & 1, (pe >> 2) & 1);
                 }
             }
-        } else if ((e & 3) == 3) { /* fine page table */
+        } else if ((e & 3) == 3) { /* fine page table: 1024 x 1 KiB VA slots */
             uint32_t *t = (uint32_t *)(intptr_t)phys_mem_ptr(e & 0xFFFFF000u, 0x1000);
             if (!t) continue;
             for (uint32_t j = 0; j < 1024; j++) {
                 uint32_t pe = t[j];
-                if ((pe & 3) == 2) { /* 4 KiB small page */
-                    fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
-                } else if ((pe & 3) == 1) { /* 64 KiB large page (fine table) */
-                    fidelity_bus_mmu_map(pe & 0xFFFF0000u, 0x10000u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
-                } else if ((pe & 3) == 3) { /* 1 KiB tiny page: AP=bits5:4, C=bit3, B=bit2 */
-                    fidelity_bus_mmu_map(pe & 0xFFFFFC00u, 0x400u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                if ((pe & 3) == 1 || (pe & 3) == 2 || (pe & 3) == 3) {
+                    fidelity_bus_mmu_map_va(vbase | (j << 10), 0x400u,
+                                            (pe >> 3) & 1, (pe >> 2) & 1);
                 }
             }
         }

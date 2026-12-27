@@ -4,15 +4,6 @@
 #include "fidelity.h"
 #include "bus_model.h"
 
-static uint32_t cp15_mva_pa(uint32_t mva)
-{
-    uint8_t status = 0;
-    uint32_t pa = mmu_translate(mva, false, NULL, &status);
-    if (status & 0x0F) /* translation/domain/permission fault */
-        return 0xFFFFFFFFu;
-    return pa;
-}
-
 void do_cp15_mrc(uint32_t insn)
 {
     uint32_t value;
@@ -147,27 +138,18 @@ void do_cp15_mcr(uint32_t insn)
             if (fb_fidelity.bus_model)
                 fidelity_bus_cache_invalidate();
             break;
-        case 0x070026: { /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
-            if (fb_fidelity.bus_model) {
-                uint32_t pa = cp15_mva_pa(value);
-                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_invalidate_line(pa);
-            }
+        case 0x070026: /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_invalidate_line(value);
             break;
-        }
-        case 0x07002A: { /* MCR p15, 0, <Rd>, c7, c10, 1: Clean DCache line */
-            if (fb_fidelity.bus_model) {
-                uint32_t pa = cp15_mva_pa(value);
-                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_clean_line(pa);
-            }
+        case 0x07002A: /* MCR p15, 0, <Rd>, c7, c10, 1: Clean DCache line */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_clean_line(value);
             break;
-        }
-        case 0x07002E: { /* MCR p15, 0, <Rd>, c7, c14, 1: Clean and invalidate single DCache entry */
-            if (fb_fidelity.bus_model) {
-                uint32_t pa = cp15_mva_pa(value);
-                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_clean_invalidate_line(pa);
-            }
+        case 0x07002E: /* MCR p15, 0, <Rd>, c7, c14, 1: Clean and invalidate single DCache entry */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_clean_invalidate_line(value);
             break;
-        }
         case 0x07006A: /* MCR p15, 0, <Rd>, c7, c10, 3: clean DCache */
             while (!(fidelity_bus_cache_test_clean(0) & (1u << 30)))
                 ;
