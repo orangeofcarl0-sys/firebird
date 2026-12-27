@@ -329,6 +329,9 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
             emu_cleanup();
             return false;
         }
+        /* Cache timing state is not serialized in snapshots yet; start cold
+         * and let the next addr_cache_flush rebuild MMU attributes. */
+        fidelity_bus_reset();
     }
     else
     {

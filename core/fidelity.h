@@ -75,6 +75,7 @@ typedef struct fidelity_config {
     uint32_t bus_cache_ways;          /* default 4 */
     uint32_t bus_cache_hit_cycles;    /* extra cycles on cache hit */
     uint32_t bus_line_fill_cycles;    /* cycles per cache line fill */
+    uint32_t bus_line_writeback_cycles; /* cycles per dirty line writeback */
     uint32_t bus_uncached_read_cycles;
     uint32_t bus_uncached_write_cycles;
 } fidelity_config_t;

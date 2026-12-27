@@ -83,6 +83,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_cache_ways = 4;
     cfg->bus_cache_hit_cycles = 0;
     cfg->bus_line_fill_cycles = 29;
+    cfg->bus_line_writeback_cycles = 29;
     cfg->bus_uncached_read_cycles = 21;
     cfg->bus_uncached_write_cycles = 21;
 
@@ -246,6 +247,9 @@ void fidelity_init(void)
         "FB_FIDELITY_BUS_HIT_CYCLES", fb_fidelity.bus_cache_hit_cycles);
     fb_fidelity.bus_line_fill_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_FILL_CYCLES", fb_fidelity.bus_line_fill_cycles);
+    fb_fidelity.bus_line_writeback_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_WRITEBACK_CYCLES",
+        fb_fidelity.bus_line_writeback_cycles);
     fb_fidelity.bus_uncached_read_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_UNCACHED_READ_CYCLES",
         fb_fidelity.bus_uncached_read_cycles);
