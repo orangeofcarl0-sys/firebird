@@ -16,6 +16,7 @@
 
 #include <stdbool.h>
 #include "fidelity.h"
+#include "bus_model.h"
 #include "misc.h"
 
 fidelity_config_t fb_fidelity;
@@ -75,6 +76,15 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->lcd_dma_hi = 0x12000000u;
     cfg->lcd_dma_fifo_words = 16;
     cfg->lcd_dma_burst_gap_ns = 2000;
+    /* Simulation-level bus/cache model defaults (off until enabled). */
+    cfg->bus_model = 0;
+    cfg->bus_line_words = 8;
+    cfg->bus_cache_sets = 64;
+    cfg->bus_cache_ways = 4;
+    cfg->bus_cache_hit_cycles = 0;
+    cfg->bus_line_fill_cycles = 29;
+    cfg->bus_uncached_read_cycles = 21;
+    cfg->bus_uncached_write_cycles = 21;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -224,6 +234,24 @@ void fidelity_init(void)
         "FB_FIDELITY_APD_TIMEOUT_MS", fb_fidelity.apd_timeout_ms);
     fb_fidelity.pace_us = fidelity_env_u32(
         "FB_FIDELITY_PACE_US", fb_fidelity.pace_us);
+    fb_fidelity.bus_model = fidelity_env_u32(
+        "FB_FIDELITY_BUS_MODEL", fb_fidelity.bus_model);
+    fb_fidelity.bus_line_words = fidelity_env_u32(
+        "FB_FIDELITY_BUS_LINE_WORDS", fb_fidelity.bus_line_words);
+    fb_fidelity.bus_cache_sets = fidelity_env_u32(
+        "FB_FIDELITY_BUS_CACHE_SETS", fb_fidelity.bus_cache_sets);
+    fb_fidelity.bus_cache_ways = fidelity_env_u32(
+        "FB_FIDELITY_BUS_CACHE_WAYS", fb_fidelity.bus_cache_ways);
+    fb_fidelity.bus_cache_hit_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_HIT_CYCLES", fb_fidelity.bus_cache_hit_cycles);
+    fb_fidelity.bus_line_fill_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_FILL_CYCLES", fb_fidelity.bus_line_fill_cycles);
+    fb_fidelity.bus_uncached_read_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_UNCACHED_READ_CYCLES",
+        fb_fidelity.bus_uncached_read_cycles);
+    fb_fidelity.bus_uncached_write_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_UNCACHED_WRITE_CYCLES",
+        fb_fidelity.bus_uncached_write_cycles);
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
     if (trace_path && *trace_path)
@@ -335,4 +363,9 @@ void fidelity_snapshot(char *buf, size_t len)
              pmu.clocks,
              pmu.clocks_suspect_count,
              fidelity_trace_fp ? fidelity_trace_path : "-");
+    size_t n = strlen(buf);
+    if (n + 1 < len) {
+        buf[n++] = ' ';
+        fidelity_bus_snapshot(buf + n, len - n);
+    }
 }

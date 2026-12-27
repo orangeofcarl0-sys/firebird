@@ -1,6 +1,8 @@
 #include "cpu.h"
 #include "cpudefs.h"
 #include "mmu.h"
+#include "fidelity.h"
+#include "bus_model.h"
 
 void do_cp15_mrc(uint32_t insn)
 {
@@ -83,8 +85,11 @@ void do_cp15_mcr(uint32_t insn)
             if ((value & 0xFFFF8CF0) != 0x00050070)
                 error("Bad or unimplemented control register value: %x (unsupported: %x)\n", value, (value & 0xFFFF8CF8) ^ 0x00050078);
             arm.control = value;
-            if (change & 1) // MMU is being turned on or off
+            if (change & 1) { // MMU is being turned on or off
                 cp15_addr_cache_flush();
+                if (fb_fidelity.bus_model)
+                    fidelity_bus_cache_invalidate();
+            }
             break;
         }
         case 0x020000: /* MCR p15, 0, <Rd>, c2, c0, 0: Translation Table Base Register */
@@ -119,6 +124,8 @@ void do_cp15_mcr(uint32_t insn)
         case 0x070025: /* MCR p15, 0, <Rd>, c7, c5, 1: Invalidate ICache line */
         case 0x070007: /* MCR p15, 0, <Rd>, c7, c7, 0: Invalidate ICache and DCache */
             cp15_addr_cache_flush();
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_invalidate();
             break;
 
         case 0x080006: /* MCR p15, 0, <Rd>, c8, c6, 0: Invalidate data TLB */
@@ -126,6 +133,9 @@ void do_cp15_mcr(uint32_t insn)
         case 0x070026: /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
         case 0x07002A: /* MCR p15, 0, <Rd>, c7, c10, 1: Clean DCache line */
         case 0x07002E: /* MCR p15, 0, <Rd>, c7, c14, 1: Clean and invalidate single DCache entry */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_invalidate();
+            break;
         case 0x07008A: /* MCR p15, 0, <Rd>, c7, c10, 4: Drain write buffer */
         case 0x0F0000: /* MCR p15, 0, <Rd>, c15, c0, 0: Debug Override Register */
             #ifdef SUPPORT_LINUX

@@ -5,6 +5,8 @@
 #include "cpu.h"
 #include "mmu.h"
 #include "mem.h"
+#include "fidelity.h"
+#include "bus_model.h"
 #include "os/os.h"
 
 /* Copy of translation table in memory (hack to approximate effect of having a TLB) */
@@ -257,6 +259,52 @@ void *addr_cache_miss(uint32_t virt, bool writing, fault_proc *fault) {
     return ptr;
 }
 
+static void fidelity_bus_sync_mmu(void)
+{
+    if (!fb_fidelity.bus_model)
+        return;
+    fidelity_bus_mmu_clear();
+    if (!(arm.control & 1)) {
+        /* MMU off: flat physical memory; treat RAM as cacheable/bufferable
+         * unless the detailed cache-enable policy is calibrated later. */
+        fidelity_bus_mmu_set_default(1, 1);
+        return;
+    }
+    for (uint32_t i = 0; i < 0x1000; i++) {
+        uint32_t e = mmu_translation_table[i];
+        if ((e & 3) == 2) { /* 1 MiB section */
+            fidelity_bus_mmu_map(e & 0xFFF00000u, 0x100000u,
+                                 (e >> 3) & 1, (e >> 2) & 1);
+        } else if ((e & 3) == 1) { /* coarse page table */
+            uint32_t *t = (uint32_t *)(intptr_t)phys_mem_ptr(e & 0xFFFFFC00u, 0x400);
+            if (!t) continue;
+            for (uint32_t j = 0; j < 256; j++) {
+                uint32_t pe = t[j];
+                if ((pe & 3) == 2) { /* 4 KiB small page */
+                    fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                } else if ((pe & 3) == 1) { /* 64 KiB large page */
+                    fidelity_bus_mmu_map(pe & 0xFFFF0000u, 0x10000u,
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                }
+            }
+        } else if ((e & 3) == 3) { /* fine page table */
+            uint32_t *t = (uint32_t *)(intptr_t)phys_mem_ptr(e & 0xFFFFF000u, 0x1000);
+            if (!t) continue;
+            for (uint32_t j = 0; j < 1024; j++) {
+                uint32_t pe = t[j];
+                if ((pe & 3) == 2) { /* 4 KiB small page */
+                    fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                } else if ((pe & 3) == 3) { /* 1 KiB tiny page */
+                    fidelity_bus_mmu_map(pe & 0xFFFFFC00u, 0x400u,
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                }
+            }
+        }
+    }
+}
+
 void addr_cache_flush() {
     if (arm.control & 1) {
         void *table = phys_mem_ptr(arm.translation_table_base, 0x4000);
@@ -264,6 +312,7 @@ void addr_cache_flush() {
             error("Bad translation table base register: %x", arm.translation_table_base);
         memcpy(mmu_translation_table, table, 0x4000);
     }
+    fidelity_bus_sync_mmu();
 
     for (unsigned int i = 0; i < AC_VALID_MAX; i++) {
         uint32_t offset = ac_valid_list[i];

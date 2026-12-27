@@ -108,7 +108,7 @@ void FASTCALL write_byte(uint32_t addr, uint32_t value)
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry);
+        write_action((void*) entry, 0, 4);
     *(uint8_t*)entry = value;
 }
 
@@ -136,7 +136,7 @@ void FASTCALL write_half(uint32_t addr, uint32_t value)
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry);
+        write_action((void*) entry, 0, 4);
     *(uint16_t*)entry = value;
 }
 
@@ -162,6 +162,6 @@ void FASTCALL write_word(uint32_t addr, uint32_t value)
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry);
+        write_action((void*) entry, 0, 4);
     *(uint32_t*)entry = value;
 }

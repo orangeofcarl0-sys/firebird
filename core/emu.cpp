@@ -12,6 +12,7 @@
 
 #include "emu.h"
 #include "fidelity.h"
+#include "bus_model.h"
 #include "translate.h"
 #include "debug.h"
 #include "mmu.h"
@@ -245,6 +246,7 @@ static void emu_reset()
     setup_pace_event();
     pace_next_wall_us = 0;
 
+    fidelity_bus_reset();
     memory_reset();
 }
 

@@ -67,6 +67,16 @@ typedef struct fidelity_config {
 
     /* Realtime pacing granularity for headless realtime mode (0=disabled). */
     uint32_t pace_us;
+
+    /* Simulation-level memory/cache/bus timing model (off=legacy). */
+    uint32_t bus_model;
+    uint32_t bus_line_words;          /* default 8 (32 B ARM926 line) */
+    uint32_t bus_cache_sets;          /* default 64 */
+    uint32_t bus_cache_ways;          /* default 4 */
+    uint32_t bus_cache_hit_cycles;    /* extra cycles on cache hit */
+    uint32_t bus_line_fill_cycles;    /* cycles per cache line fill */
+    uint32_t bus_uncached_read_cycles;
+    uint32_t bus_uncached_write_cycles;
 } fidelity_config_t;
 
 extern fidelity_config_t fb_fidelity;

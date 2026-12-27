@@ -1,0 +1,32 @@
+#ifndef BUS_MODEL_H
+#define BUS_MODEL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Simulation-level memory/cache/bus timing model for Classic ARM926EJ-S.
+ * It is intentionally state/timing-only: actual guest memory contents stay
+ * coherent in the backing arrays, while cache tags/line fills and uncached
+ * bus transactions consume virtual CPU cycles.
+ *
+ * Physical memory attributes come from the guest ARM MMU descriptors
+ * (C/B bits), not from hardcoded address ranges. */
+
+void fidelity_bus_reset(void);
+void fidelity_bus_mmu_clear(void);
+void fidelity_bus_mmu_map(uint32_t phys, uint32_t size,
+                          int cacheable, int bufferable);
+void fidelity_bus_mmu_set_default(int cacheable, int bufferable);
+void fidelity_bus_cache_invalidate(void);
+void fidelity_bus_access(uint32_t phys, uint32_t width, int write);
+void fidelity_bus_snapshot(char *buf, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -296,7 +296,7 @@ static void control_handle_line(const std::string &line)
     } else if (line == "fidelity" || line == "fidelityreload") {
         if (line == "fidelityreload")
             fidelity_reload();
-        char buf[512];
+        char buf[1024];
         fidelity_snapshot(buf, sizeof(buf));
         control_reply("FIDELITY %s\n", buf);
     } else if (line == "pmuinfo") {

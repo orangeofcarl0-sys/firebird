@@ -1,0 +1,218 @@
+#include <stdio.h>
+#include <string.h>
+#include "fidelity.h"
+#include "bus_model.h"
+#include "emu.h"
+
+/* Physical page attribute table: cover 0x00000000..0x1FFFFFFF (Classic
+ * SDRAM is at 0x10000000..0x12000000, ROM/SRAM/CX devices lower). */
+#define BUS_PAGE_SHIFT 12
+#define BUS_MAX_PAGES  (0x20000000u >> BUS_PAGE_SHIFT)
+#define BUS_MAP_VALID  0x01u
+#define BUS_MAP_CACHE  0x02u
+#define BUS_MAP_BUF    0x04u
+
+#define BUS_MAX_WAYS   8
+#define BUS_MAX_SETS   128
+#define BUS_MAX_TAG    (1u << 27)
+
+static uint8_t bus_phys_map[BUS_MAX_PAGES];
+static uint8_t bus_default_attr = BUS_MAP_VALID | BUS_MAP_CACHE | BUS_MAP_BUF;
+
+static uint32_t bus_tag[BUS_MAX_WAYS][BUS_MAX_SETS];
+static uint8_t  bus_valid[BUS_MAX_WAYS][BUS_MAX_SETS];
+static uint8_t  bus_dirty[BUS_MAX_WAYS][BUS_MAX_SETS];
+static uint32_t bus_age[BUS_MAX_WAYS][BUS_MAX_SETS];
+static uint32_t bus_clock;
+
+/* Statistics exposed in the fidelity snapshot / calibration traces. */
+static uint64_t bus_hits, bus_misses, bus_line_fills;
+static uint64_t bus_uncached_reads, bus_uncached_writes;
+static uint64_t bus_cacheable_reads, bus_cacheable_writes;
+static uint64_t bus_fill_cycles_total, bus_uncached_read_cycles_total,
+                bus_uncached_write_cycles_total;
+
+static uint32_t bus_line_words(void)
+{
+    uint32_t w = fb_fidelity.bus_line_words;
+    if (!w || w > 64)
+        w = 8; /* ARM926EJ-S: 8-word (32-byte) cache line */
+    return w;
+}
+
+static uint32_t bus_sets(void)
+{
+    uint32_t s = fb_fidelity.bus_cache_sets;
+    if (!s || s > BUS_MAX_SETS || (s & (s - 1)))
+        s = 64; /* 8 KiB / 4-way / 32 B = 64 sets */
+    return s;
+}
+
+static uint32_t bus_ways(void)
+{
+    uint32_t w = fb_fidelity.bus_cache_ways;
+    if (!w || w > BUS_MAX_WAYS || (w & (w - 1)))
+        w = 4;
+    return w;
+}
+
+void fidelity_bus_reset(void)
+{
+    memset(bus_phys_map, 0, sizeof(bus_phys_map));
+    bus_default_attr = BUS_MAP_VALID | BUS_MAP_CACHE | BUS_MAP_BUF;
+    bus_clock = 0;
+    bus_hits = bus_misses = bus_line_fills = 0;
+    bus_uncached_reads = bus_uncached_writes = 0;
+    bus_cacheable_reads = bus_cacheable_writes = 0;
+    bus_fill_cycles_total = bus_uncached_read_cycles_total =
+        bus_uncached_write_cycles_total = 0;
+    fidelity_bus_cache_invalidate();
+}
+
+void fidelity_bus_mmu_clear(void)
+{
+    memset(bus_phys_map, 0, sizeof(bus_phys_map));
+}
+
+void fidelity_bus_mmu_set_default(int cacheable, int bufferable)
+{
+    bus_default_attr = BUS_MAP_VALID |
+                       (cacheable ? BUS_MAP_CACHE : 0) |
+                       (bufferable ? BUS_MAP_BUF : 0);
+}
+
+void fidelity_bus_mmu_map(uint32_t phys, uint32_t size,
+                          int cacheable, int bufferable)
+{
+    if (!size)
+        return;
+    uint32_t first = phys >> BUS_PAGE_SHIFT;
+    uint32_t last = (phys + size - 1u) >> BUS_PAGE_SHIFT;
+    if (last >= BUS_MAX_PAGES)
+        last = BUS_MAX_PAGES - 1u;
+    if (first >= BUS_MAX_PAGES)
+        return;
+    uint8_t attr = BUS_MAP_VALID |
+                   (cacheable ? BUS_MAP_CACHE : 0) |
+                   (bufferable ? BUS_MAP_BUF : 0);
+    for (uint32_t p = first; p <= last; p++)
+        bus_phys_map[p] = attr;
+}
+
+void fidelity_bus_cache_invalidate(void)
+{
+    memset(bus_valid, 0, sizeof(bus_valid));
+    memset(bus_dirty, 0, sizeof(bus_dirty));
+    memset(bus_tag, 0, sizeof(bus_tag));
+    memset(bus_age, 0, sizeof(bus_age));
+}
+
+static void bus_add_cycles(uint64_t cycles)
+{
+    if (!cycles)
+        return;
+    if (cycles > 0x7fffffffULL)
+        cycles = 0x7fffffffULL;
+    cycle_count_delta += (int)cycles;
+}
+
+void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
+{
+    if (!fb_fidelity.bus_model)
+        return;
+    (void)width;
+    uint32_t page = phys >> BUS_PAGE_SHIFT;
+    uint8_t attr = (page < BUS_MAX_PAGES) ? bus_phys_map[page] : bus_default_attr;
+    if (!(attr & BUS_MAP_VALID))
+        attr = bus_default_attr;
+    int cacheable = (attr & BUS_MAP_CACHE) != 0;
+
+    if (!cacheable) {
+        uint32_t cycles = write ? fb_fidelity.bus_uncached_write_cycles
+                                : fb_fidelity.bus_uncached_read_cycles;
+        if (write) {
+            bus_uncached_writes++;
+            bus_uncached_write_cycles_total += cycles;
+        } else {
+            bus_uncached_reads++;
+            bus_uncached_read_cycles_total += cycles;
+        }
+        bus_add_cycles(cycles);
+        return;
+    }
+
+    uint32_t line_words = bus_line_words();
+    uint32_t line_bytes = line_words * 4u;
+    uint32_t sets = bus_sets();
+    uint32_t ways = bus_ways();
+    uint32_t tag = phys / line_bytes;
+    uint32_t idx = tag % sets;
+    uint32_t way, lru_way = 0, lru_age = 0xffffffffu;
+    bus_clock++;
+
+    for (way = 0; way < ways; way++) {
+        if (bus_valid[way][idx] && bus_tag[way][idx] == tag) {
+            bus_hits++;
+            bus_age[way][idx] = bus_clock;
+            if (write) {
+                bus_dirty[way][idx] = 1;
+                bus_cacheable_writes++;
+            } else {
+                bus_cacheable_reads++;
+            }
+            bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
+            return;
+        }
+        if (!bus_valid[way][idx]) {
+            lru_way = way;
+            lru_age = 0;
+        } else if (bus_age[way][idx] < lru_age) {
+            lru_age = bus_age[way][idx];
+            lru_way = way;
+        }
+    }
+
+    bus_misses++;
+    bus_line_fills++;
+    bus_valid[lru_way][idx] = 1;
+    bus_tag[lru_way][idx] = tag;
+    bus_dirty[lru_way][idx] = write ? 1 : 0;
+    bus_age[lru_way][idx] = bus_clock;
+    if (write) bus_cacheable_writes++; else bus_cacheable_reads++;
+    uint32_t fill = fb_fidelity.bus_line_fill_cycles;
+    bus_fill_cycles_total += fill;
+    bus_add_cycles(fill);
+}
+
+void fidelity_bus_snapshot(char *buf, size_t len)
+{
+    if (!buf || !len)
+        return;
+    snprintf(buf, len,
+             "bus_model=%u line_words=%u ways=%u sets=%u hit=%u fill=%u uncR=%u uncW=%u "
+             "hits=%llu misses=%llu fills=%llu cR=%llu cW=%llu uncR_n=%llu uncW_n=%llu "
+             "fill_cyc=%llu uncR_cyc=%llu uncW_cyc=%llu",
+             fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
+             fb_fidelity.bus_cache_hit_cycles,
+             fb_fidelity.bus_line_fill_cycles,
+             fb_fidelity.bus_uncached_read_cycles,
+             fb_fidelity.bus_uncached_write_cycles,
+             (unsigned long long)bus_hits,
+             (unsigned long long)bus_misses,
+             (unsigned long long)bus_line_fills,
+             (unsigned long long)bus_cacheable_reads,
+             (unsigned long long)bus_cacheable_writes,
+             (unsigned long long)bus_uncached_reads,
+             (unsigned long long)bus_uncached_writes,
+             (unsigned long long)bus_fill_cycles_total,
+             (unsigned long long)bus_uncached_read_cycles_total,
+             (unsigned long long)bus_uncached_write_cycles_total);
+    size_t n = strlen(buf);
+    if (n + 96 < len) {
+        uint8_t a_gray = bus_phys_map[0x11FB5000u >> BUS_PAGE_SHIFT];
+        uint8_t a_fb   = bus_phys_map[0x11FDA800u >> BUS_PAGE_SHIFT];
+        uint8_t a_cached = bus_phys_map[0x100E0000u >> BUS_PAGE_SHIFT];
+        snprintf(buf + n, len - n, " attr_gray=%02x attr_fb=%02x attr_cached=%02x",
+                 a_gray, a_fb, a_cached);
+    }
+}

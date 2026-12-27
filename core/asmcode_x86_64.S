@@ -222,6 +222,7 @@ rwa_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     $4, %esi
     call    read_action
     pop     %rdi
     pop     %rdx
@@ -248,7 +249,7 @@ write_word_asm: .global write_word_asm
     jnz     wwa_miss
     movl    %esi, (%rax, %rdi)
     testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
-    jnz     write_action_asm
+    jnz     write_action_asm_w
     ret
 wwa_miss:
     push    %rdx
@@ -278,6 +279,7 @@ rha_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     $2, %esi
     call    read_action
     pop     %rdi
     pop     %rdx
@@ -305,7 +307,7 @@ write_half_asm: .global write_half_asm
     jnz     wha_miss
     movw    %si, (%rax, %rdi)
     testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
-    jnz     write_action_asm
+    jnz     write_action_asm_h
     ret
 wha_miss:
     push    %rdx
@@ -334,6 +336,7 @@ rba_action:
     push    %rdx
     push    %rdi
     add     %rdx, %rdi
+    mov     $1, %esi
     call    read_action
     pop     %rdi
     pop     %rdx
@@ -362,7 +365,7 @@ write_byte_asm: .global write_byte_asm
     movb    %dl, (%rax, %rdi)
     xchg    %rsi, %rdx
     testq   $DO_WRITE_ACTION, RAM_FLAGS(%rax, %rdi)
-    jnz     write_action_asm
+    jnz     write_action_asm_b
     ret
 wba_miss:
     push    %rdx
@@ -372,10 +375,29 @@ wba_miss:
     pop     %rdx
     ret
 
-write_action_asm:
+write_action_asm_w:
     add     %rax, %rdi
     push    %rdx
     push    %rcx
+    mov     $4, %edx
+    call    write_action
+    pop     %rcx
+    pop     %rdx
+    ret
+write_action_asm_h:
+    add     %rax, %rdi
+    push    %rdx
+    push    %rcx
+    mov     $2, %edx
+    call    write_action
+    pop     %rcx
+    pop     %rdx
+    ret
+write_action_asm_b:
+    add     %rax, %rdi
+    push    %rdx
+    push    %rcx
+    mov     $1, %edx
     call    write_action
     pop     %rcx
     pop     %rdx
