@@ -140,6 +140,16 @@ void fidelity_bus_mmu_map_va(uint32_t va, uint32_t size,
         return;
     }
     bus_map_table(bus_va_map, va, size, cacheable, bufferable);
+    /* A 4KiB-or-larger remap supersedes any stale 1KiB subpage entries in
+     * the touched pages; subpage lookup has higher precedence. */
+    uint64_t first = (uint64_t)va >> BUS_PAGE_SHIFT;
+    uint64_t last = ((uint64_t)va + size - 1u) >> BUS_PAGE_SHIFT;
+    if (last >= BUS_MAX_PAGES)
+        last = BUS_MAX_PAGES - 1u;
+    if (first < BUS_MAX_PAGES) {
+        for (uint32_t p = (uint32_t)first; p <= (uint32_t)last; p++)
+            bus_va_sub[p] = 0;
+    }
 }
 
 void fidelity_bus_mmu_map_va_1k(uint32_t va, int cacheable, int bufferable)
@@ -466,18 +476,24 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              (unsigned long long)bus_uncached_write_cycles_total);
     size_t n = strlen(buf);
     if (n + 96 < len) {
-        uint32_t vg = 0x11FB5000u >> BUS_PAGE_SHIFT;
-        uint32_t vf = 0x11FDA800u >> BUS_PAGE_SHIFT;
-        uint32_t vc = 0x100E0000u >> BUS_PAGE_SHIFT;
-        uint8_t s_gray = (uint8_t)(bus_va_sub[vg] & 0xF);
-        uint8_t s_fb   = (uint8_t)(bus_va_sub[vf] & 0xF);
-        uint8_t s_c    = (uint8_t)(bus_va_sub[vc] & 0xF);
-        uint8_t a_gray = (s_gray & BUS_MAP_VALID) ? s_gray :
-                         (bus_va_map[vg] & BUS_MAP_VALID) ? bus_va_map[vg] : bus_phys_map[vg];
-        uint8_t a_fb   = (s_fb & BUS_MAP_VALID) ? s_fb :
-                         (bus_va_map[vf] & BUS_MAP_VALID) ? bus_va_map[vf] : bus_phys_map[vf];
-        uint8_t a_cached = (s_c & BUS_MAP_VALID) ? s_c :
-                           (bus_va_map[vc] & BUS_MAP_VALID) ? bus_va_map[vc] : bus_phys_map[vc];
+        const uint32_t diag_va[3] = { 0x11FB5000u, 0x11FDA800u, 0x100E0000u };
+        uint8_t a_diag[3];
+        for (int i = 0; i < 3; i++) {
+            uint32_t va = diag_va[i];
+            uint32_t page = va >> BUS_PAGE_SHIFT;
+            uint32_t sub = (va >> 10) & 3u;
+            uint8_t sattr = (page < BUS_MAX_PAGES)
+                ? (uint8_t)((bus_va_sub[page] >> (sub * 4)) & 0xF) : 0;
+            if (sattr & BUS_MAP_VALID)
+                a_diag[i] = sattr;
+            else if (page < BUS_MAX_PAGES && (bus_va_map[page] & BUS_MAP_VALID))
+                a_diag[i] = bus_va_map[page];
+            else if (page < BUS_MAX_PAGES)
+                a_diag[i] = bus_phys_map[page];
+            else
+                a_diag[i] = 0;
+        }
+        uint8_t a_gray = a_diag[0], a_fb = a_diag[1], a_cached = a_diag[2];
         snprintf(buf + n, len - n, " attr_gray=%02x attr_fb=%02x attr_cached=%02x cpu_ctl=%08x",
                  a_gray, a_fb, a_cached, arm.control);
     }

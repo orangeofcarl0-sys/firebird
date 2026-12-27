@@ -203,6 +203,12 @@ SYSVABI void read_action(void *ptr, uint32_t width, uint32_t mva) {
 }
 
 SYSVABI void write_action(void *ptr, uint32_t value, uint32_t width, uint32_t mva) {
+    /* Normalize store data to the transaction width (JIT passes the full
+     * source register for STRB/STRH, interpreter passes already-truncated). */
+    if (width == 1)
+        value &= 0xFFu;
+    else if (width == 2)
+        value &= 0xFFFFu;
     (void)value;
     uint32_t addr = phys_mem_addr(ptr);
     uint32_t *flags = &RAM_FLAGS((size_t)ptr & ~3);

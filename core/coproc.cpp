@@ -138,6 +138,20 @@ void do_cp15_mcr(uint32_t insn)
             if (fb_fidelity.bus_model)
                 fidelity_bus_cache_invalidate();
             break;
+        case 0x070006: /* MCR p15, 0, <Rd>, c7, c6, 0: Invalidate entire DCache */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_invalidate();
+            break;
+        case 0x07000A: /* MCR p15, 0, <Rd>, c7, c10, 0: Clean entire DCache */
+            if (fb_fidelity.bus_model)
+                fidelity_bus_cache_clean();
+            break;
+        case 0x07000E: /* MCR p15, 0, <Rd>, c7, c14, 0: Clean and invalidate entire DCache */
+            if (fb_fidelity.bus_model) {
+                fidelity_bus_cache_clean();
+                fidelity_bus_cache_invalidate();
+            }
+            break;
         case 0x070026: /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
             if (fb_fidelity.bus_model)
                 fidelity_bus_cache_invalidate_line(value);
