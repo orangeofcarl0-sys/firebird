@@ -103,13 +103,16 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->nand_read_delay_us = 0;
             cfg->nand_page_program_us = 500;
             cfg->nand_block_erase_us = 8000;
-            /* 4.5 gray LCD stub scans the 16bpp UI buffer (153.6 KB) in
-             * uncached SDRAM; approximate that bandwidth/CPU contention.
-             * 20 ns/read brings PUT to ~37-40 KB/s, matching real 4.5
-             * upload measurements (~40 KB/s). */
-            cfg->uncached_lo = 0x11FDA800;
+            /* Real v14 perfbench (2026-12-27/28) measured both the 16bpp
+             * UI buffer 0x11FDA800..0x12000000 and the 4bpp gray buffer
+             * 0x11FB5000..0x11FDA800 as uncached-slow: 20x38400 word reads
+             * took 5146 timer ticks (32768 Hz) vs 1542 ticks for cached
+             * 0x100E0000, i.e. ~143 ns/word extra latency.  Include the
+             * whole [0x11FB5000,0x12000000) range and calibrate the penalty
+             * from that direct measurement (real45 baseline, 2026-12-28). */
+            cfg->uncached_lo = 0x11FB5000;
             cfg->uncached_hi = 0x12000000;
-            cfg->uncached_access_ns = 20;
+            cfg->uncached_access_ns = 143;
             break;
         case FIDELITY_PROFILE_IDEAL:
         default:
