@@ -11,6 +11,24 @@
 
 /* Copy of translation table in memory (hack to approximate effect of having a TLB) */
 static uint32_t mmu_translation_table[0x1000];
+/* Set after snapshot restore so the first addr_cache_flush() keeps the
+ * restored TLB table instead of reloading newly-written guest PTEs. */
+static int mmu_tlb_restore_pending;
+
+bool mmu_suspend(emu_snapshot *snapshot)
+{
+    return snapshot_write(snapshot, mmu_translation_table,
+                          sizeof(mmu_translation_table));
+}
+
+bool mmu_resume(const emu_snapshot *snapshot)
+{
+    if (!snapshot_read(snapshot, mmu_translation_table,
+                       sizeof(mmu_translation_table)))
+        return false;
+    mmu_tlb_restore_pending = 1;
+    return true;
+}
 
 void mmu_dump_tables(void) {
     if ((arm.control & 1) == 0) {
@@ -302,7 +320,11 @@ static void fidelity_bus_sync_mmu(void)
 }
 
 void addr_cache_flush() {
-    if (arm.control & 1) {
+    if (mmu_tlb_restore_pending) {
+        /* TLB state came from the snapshot; keep it until the next guest
+         * TLB/MMU maintenance operation. */
+        mmu_tlb_restore_pending = 0;
+    } else if (arm.control & 1) {
         void *table = phys_mem_ptr(arm.translation_table_base, 0x4000);
         if (!table)
             error("Bad translation table base register: %x", arm.translation_table_base);

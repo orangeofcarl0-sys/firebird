@@ -296,9 +296,21 @@ static void control_handle_line(const std::string &line)
     } else if (line == "fidelity" || line == "fidelityreload") {
         if (line == "fidelityreload")
             fidelity_reload();
-        char buf[1024];
+        char buf[4096];
         fidelity_snapshot(buf, sizeof(buf));
         control_reply("FIDELITY %s\n", buf);
+    } else if (line == "savesnap" || line.rfind("savesnap ", 0) == 0) {
+        std::string path = (line.size() > 9) ? line.substr(9) : std::string();
+        size_t first = path.find_first_not_of(" \t");
+        path = (first == std::string::npos) ? std::string() : path.substr(first);
+        while (!path.empty() && (path.back() == ' ' || path.back() == '\t'))
+            path.pop_back();
+        if (path.empty()) {
+            control_reply("ERR args\n");
+        } else {
+            bool ok = emu_suspend(path.c_str());
+            control_reply("OK savesnap %d\n", ok ? 1 : 0);
+        }
     } else if (line == "pmuinfo") {
         control_reply("PMU clocks_load=%08x clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d suspect=%u last_suspect=%08x\n",
                       pmu.clocks_load, pmu.clocks, pmu.wake_mask,

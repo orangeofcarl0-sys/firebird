@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "fidelity.h"
 #include "bus_model.h"
@@ -574,6 +575,151 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 {
     /* Legacy wrapper: use the same numeric address as PA and MVA. */
     bus_access_impl(phys, phys, width, write, 1);
+}
+
+/* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
+ * (host endianness, like the rest of Firebird's snapshot structs). */
+#define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
+#define BUS_PERSIST_VER   2u
+
+typedef struct bus_persist {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t struct_size;
+    uint32_t default_attr;
+    uint32_t clock;
+    uint32_t iclock;
+    fidelity_config_t cfg_fidelity;
+    uint64_t st_hits, st_misses, st_line_fills;
+    uint64_t st_uncached_reads, st_uncached_writes;
+    uint64_t st_cacheable_reads, st_cacheable_writes;
+    uint64_t st_write_throughs, st_dirty_writebacks;
+    uint64_t st_fill_cycles_total, st_writeback_cycles_total;
+    uint64_t st_write_through_cycles_total;
+    uint64_t st_uncached_read_cycles_total, st_uncached_write_cycles_total;
+    uint64_t st_ihits, st_imisses, st_ifills, st_ifill_cycles_total;
+    uint8_t  phys_map[BUS_MAX_PAGES];
+    uint8_t  va_map[BUS_MAX_PAGES];
+    uint16_t va_sub[BUS_MAX_PAGES];
+    uint32_t tag[BUS_MAX_WAYS][BUS_MAX_SETS];
+    uint8_t  valid[BUS_MAX_WAYS][BUS_MAX_SETS];
+    uint8_t  dirty[BUS_MAX_WAYS][BUS_MAX_SETS];
+    uint32_t age[BUS_MAX_WAYS][BUS_MAX_SETS];
+    uint32_t itag[BUS_IMAX_WAYS][BUS_IMAX_SETS];
+    uint8_t  ivalid[BUS_IMAX_WAYS][BUS_IMAX_SETS];
+    uint32_t iage[BUS_IMAX_WAYS][BUS_IMAX_SETS];
+} bus_persist_t;
+
+size_t fidelity_bus_state_size(void)
+{
+    return sizeof(bus_persist_t);
+}
+
+int fidelity_bus_state_save(void *buf, size_t len)
+{
+    if (!buf || len < sizeof(bus_persist_t))
+        return 0;
+    bus_persist_t *p = (bus_persist_t *)calloc(1, sizeof(*p));
+    if (!p)
+        return 0;
+    p->magic = BUS_PERSIST_MAGIC;
+    p->version = BUS_PERSIST_VER;
+    p->struct_size = (uint32_t)sizeof(*p);
+    p->default_attr = bus_default_attr;
+    p->clock = bus_clock;
+    p->iclock = ibus_clock;
+    p->cfg_fidelity = fb_fidelity;
+    p->st_hits = bus_hits; p->st_misses = bus_misses; p->st_line_fills = bus_line_fills;
+    p->st_uncached_reads = bus_uncached_reads; p->st_uncached_writes = bus_uncached_writes;
+    p->st_cacheable_reads = bus_cacheable_reads; p->st_cacheable_writes = bus_cacheable_writes;
+    p->st_write_throughs = bus_write_throughs; p->st_dirty_writebacks = bus_dirty_writebacks;
+    p->st_fill_cycles_total = bus_fill_cycles_total;
+    p->st_writeback_cycles_total = bus_writeback_cycles_total;
+    p->st_write_through_cycles_total = bus_write_through_cycles_total;
+    p->st_uncached_read_cycles_total = bus_uncached_read_cycles_total;
+    p->st_uncached_write_cycles_total = bus_uncached_write_cycles_total;
+    p->st_ihits = ibus_hits; p->st_imisses = ibus_misses;
+    p->st_ifills = ibus_line_fills; p->st_ifill_cycles_total = ibus_fill_cycles_total;
+    memcpy(p->phys_map, bus_phys_map, sizeof(bus_phys_map));
+    memcpy(p->va_map, bus_va_map, sizeof(bus_va_map));
+    memcpy(p->va_sub, bus_va_sub, sizeof(bus_va_sub));
+    memcpy(p->tag, bus_tag, sizeof(bus_tag));
+    memcpy(p->valid, bus_valid, sizeof(bus_valid));
+    memcpy(p->dirty, bus_dirty, sizeof(bus_dirty));
+    memcpy(p->age, bus_age, sizeof(bus_age));
+    memcpy(p->itag, ibus_tag, sizeof(ibus_tag));
+    memcpy(p->ivalid, ibus_valid, sizeof(ibus_valid));
+    memcpy(p->iage, ibus_age, sizeof(ibus_age));
+    memcpy(buf, p, sizeof(*p));
+    free(p);
+    return 1;
+}
+
+static int bus_cfg_valid(const fidelity_config_t *c)
+{
+    if ((int)c->profile < (int)FIDELITY_PROFILE_IDEAL ||
+        (int)c->profile > (int)FIDELITY_PROFILE_REAL45)
+        return 0;
+    if (c->bus_model > 1)
+        return 0;
+    if (c->bus_line_words > 64 || c->bus_icache_line_words > 64)
+        return 0;
+    if (c->bus_cache_sets > BUS_MAX_SETS ||
+        (c->bus_cache_sets && (c->bus_cache_sets & (c->bus_cache_sets - 1))))
+        return 0;
+    if (c->bus_cache_ways > BUS_MAX_WAYS ||
+        (c->bus_cache_ways && (c->bus_cache_ways & (c->bus_cache_ways - 1))))
+        return 0;
+    if (c->bus_icache_sets > BUS_IMAX_SETS ||
+        (c->bus_icache_sets && (c->bus_icache_sets & (c->bus_icache_sets - 1))))
+        return 0;
+    if (c->bus_icache_ways > BUS_IMAX_WAYS ||
+        (c->bus_icache_ways && (c->bus_icache_ways & (c->bus_icache_ways - 1))))
+        return 0;
+    return 1;
+}
+
+int fidelity_bus_state_load(const void *buf, size_t len)
+{
+    if (!buf || len < sizeof(bus_persist_t))
+        return 0;
+    bus_persist_t *p = (bus_persist_t *)malloc(sizeof(*p));
+    if (!p)
+        return 0;
+    memcpy(p, buf, sizeof(*p));
+    if (p->magic != BUS_PERSIST_MAGIC || p->version != BUS_PERSIST_VER ||
+        p->struct_size != (uint32_t)sizeof(*p) ||
+        !bus_cfg_valid(&p->cfg_fidelity)) {
+        free(p);
+        return 0;
+    }
+    bus_default_attr = p->default_attr;
+    bus_clock = p->clock;
+    ibus_clock = p->iclock;
+    fb_fidelity = p->cfg_fidelity;
+    bus_hits = p->st_hits; bus_misses = p->st_misses; bus_line_fills = p->st_line_fills;
+    bus_uncached_reads = p->st_uncached_reads; bus_uncached_writes = p->st_uncached_writes;
+    bus_cacheable_reads = p->st_cacheable_reads; bus_cacheable_writes = p->st_cacheable_writes;
+    bus_write_throughs = p->st_write_throughs; bus_dirty_writebacks = p->st_dirty_writebacks;
+    bus_fill_cycles_total = p->st_fill_cycles_total;
+    bus_writeback_cycles_total = p->st_writeback_cycles_total;
+    bus_write_through_cycles_total = p->st_write_through_cycles_total;
+    bus_uncached_read_cycles_total = p->st_uncached_read_cycles_total;
+    bus_uncached_write_cycles_total = p->st_uncached_write_cycles_total;
+    ibus_hits = p->st_ihits; ibus_misses = p->st_imisses;
+    ibus_line_fills = p->st_ifills; ibus_fill_cycles_total = p->st_ifill_cycles_total;
+    memcpy(bus_phys_map, p->phys_map, sizeof(bus_phys_map));
+    memcpy(bus_va_map, p->va_map, sizeof(bus_va_map));
+    memcpy(bus_va_sub, p->va_sub, sizeof(bus_va_sub));
+    memcpy(bus_tag, p->tag, sizeof(bus_tag));
+    memcpy(bus_valid, p->valid, sizeof(bus_valid));
+    memcpy(bus_dirty, p->dirty, sizeof(bus_dirty));
+    memcpy(bus_age, p->age, sizeof(bus_age));
+    memcpy(ibus_tag, p->itag, sizeof(ibus_tag));
+    memcpy(ibus_valid, p->ivalid, sizeof(ibus_valid));
+    memcpy(ibus_age, p->iage, sizeof(ibus_age));
+    free(p);
+    return 1;
 }
 
 void fidelity_bus_snapshot(char *buf, size_t len)

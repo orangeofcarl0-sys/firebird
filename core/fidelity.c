@@ -18,6 +18,8 @@
 #include "fidelity.h"
 #include "bus_model.h"
 #include "misc.h"
+#include "mem.h"
+#include "mmu.h"
 
 fidelity_config_t fb_fidelity;
 
@@ -286,12 +288,37 @@ void fidelity_delay_us(uint32_t us)
 #endif
 }
 
+static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
+                                    const fidelity_config_t *b)
+{
+    return a->bus_model != b->bus_model ||
+           a->bus_line_words != b->bus_line_words ||
+           a->bus_cache_sets != b->bus_cache_sets ||
+           a->bus_cache_ways != b->bus_cache_ways ||
+           a->bus_cache_hit_cycles != b->bus_cache_hit_cycles ||
+           a->bus_line_fill_cycles != b->bus_line_fill_cycles ||
+           a->bus_line_writeback_cycles != b->bus_line_writeback_cycles ||
+           a->bus_uncached_read_cycles != b->bus_uncached_read_cycles ||
+           a->bus_uncached_write_cycles != b->bus_uncached_write_cycles ||
+           a->bus_icache_line_words != b->bus_icache_line_words ||
+           a->bus_icache_sets != b->bus_icache_sets ||
+           a->bus_icache_ways != b->bus_icache_ways;
+}
+
 void fidelity_reload(void)
 {
+    fidelity_config_t old = fb_fidelity;
     fidelity_close_trace();
     fidelity_initialized = 0;
     memset(&fb_fidelity, 0, sizeof(fb_fidelity));
     fidelity_init();
+    if (fidelity_bus_cfg_differs(&old, &fb_fidelity)) {
+        /* Cache tags/maps were built under the old geometry/policy; reset
+         * model state and refresh guest action flags / VA attributes. */
+        fidelity_bus_reset();
+        memory_fidelity_reload();
+        addr_cache_flush();
+    }
 }
 
 static void fidelity_json_string(FILE *f, const char *s)

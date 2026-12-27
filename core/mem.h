@@ -64,6 +64,7 @@ void rdwatch_start(uint32_t lo, uint32_t hi);
 void rdwatch_stop(void);
 int rdwatch_list(uint32_t *pages, int max);
 void memory_fidelity_setup(void);
+void memory_fidelity_reload(void);
 
 uint32_t FASTCALL mmio_read_byte(uint32_t addr) __asm__("mmio_read_byte");
 uint32_t FASTCALL mmio_read_half(uint32_t addr) __asm__("mmio_read_half");

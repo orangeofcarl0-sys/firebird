@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cctype>
+#include <cstdio>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -329,9 +330,8 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
             emu_cleanup();
             return false;
         }
-        /* Cache timing state is not serialized in snapshots yet; start cold
-         * and let the next addr_cache_flush rebuild MMU attributes. */
-        fidelity_bus_reset();
+        /* Bus/cache state was restored by memory_resume(); do not reset it
+         * here.  emu_loop() will still rebuild host addr_cache/VA maps. */
     }
     else
     {
@@ -479,7 +479,8 @@ bool emu_suspend(const char *file)
 {
     gui_busy_raii gui_busy;
 
-    FILE *fp = fopen_utf8(file, "wb");
+    std::string tmpfile = std::string(file) + ".tmp";
+    FILE *fp = fopen_utf8(tmpfile.c_str(), "wb");
     if(!fp)
         return false;
 
@@ -492,6 +493,7 @@ bool emu_suspend(const char *file)
     if(!gzf)
     {
         close(dupfd);
+        remove(tmpfile.c_str());
         return false;
     }
 
@@ -511,10 +513,27 @@ bool emu_suspend(const char *file)
             || !sched_suspend(&snapshot))
     {
         gzclose(gzf);
+        remove(tmpfile.c_str());
         return false;
     }
 
-    return gzclose(gzf) == Z_OK;
+    if (gzclose(gzf) != Z_OK)
+    {
+        remove(tmpfile.c_str());
+        return false;
+    }
+
+    if (rename(tmpfile.c_str(), file) != 0)
+    {
+#ifdef _WIN32
+        remove(file);
+        if (rename(tmpfile.c_str(), file) == 0)
+            return true;
+#endif
+        remove(tmpfile.c_str());
+        return false;
+    }
+    return true;
 }
 
 void emu_cleanup()

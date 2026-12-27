@@ -69,6 +69,9 @@ extern ac_entry *addr_cache __asm__("addr_cache");
 bool addr_cache_pagefault(void *addr);
 void *addr_cache_miss(uint32_t addr, bool writing, fault_proc *fault) __asm__("addr_cache_miss");
 void addr_cache_flush();
+/* Snapshot of the emulated TLB/translation-table copy (16 KiB). */
+bool mmu_suspend(emu_snapshot *snapshot);
+bool mmu_resume(const emu_snapshot *snapshot);
 void mmu_dump_tables(void);
 
 #ifdef __cplusplus

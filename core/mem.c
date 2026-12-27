@@ -19,6 +19,7 @@
 #include "usb.h"
 #include "casplus.h"
 #include "mem.h"
+#include "mmu.h"
 #include "schedule.h"
 #include "debug.h"
 #include "translate.h"
@@ -147,6 +148,27 @@ void memory_fidelity_setup(void) {
         if (p)
             RAM_FLAGS(p) |= RF_READ_BREAKPOINT;
     }
+}
+
+/* Re-apply fidelity-owned RAM action flags after a runtime fidelity reload.
+ * Clears read/write breakpoint bits across all memory first (debugger/GDB
+ * breakpoints are not preserved across an explicit fidelityreload). */
+void memory_fidelity_reload(void)
+{
+    if (!mem_and_flags)
+        return;
+    for (int a = 0; a < (int)(sizeof(mem_areas)/sizeof(*mem_areas)); a++) {
+        if (!mem_areas[a].size)
+            continue;
+        uint32_t lo = mem_areas[a].base;
+        uint32_t hi = lo + mem_areas[a].size;
+        for (uint32_t x = lo & ~3u; x < hi; x += 4) {
+            uint8_t *p = phys_mem_ptr(x, 4);
+            if (p)
+                RAM_FLAGS(p) &= ~(RF_READ_BREAKPOINT | RF_WRITE_BREAKPOINT);
+        }
+    }
+    memory_fidelity_setup();
 }
 
 static int fidelity_uncached_access(uint32_t addr) {
@@ -682,6 +704,38 @@ void memory_deinitialize()
     reset_proc_count = 0;
 }
 
+static bool bus_state_suspend(emu_snapshot *snapshot)
+{
+    size_t sz = fidelity_bus_state_size();
+    if (!sz || sz > 0x7FFFFFFFu)
+        return false;
+    void *buf = malloc(sz);
+    if (!buf)
+        return false;
+    uint32_t usz = (uint32_t)sz;
+    bool ok = fidelity_bus_state_save(buf, sz)
+            && snapshot_write(snapshot, &usz, sizeof(usz))
+            && snapshot_write(snapshot, buf, (int)sz);
+    free(buf);
+    return ok;
+}
+
+static bool bus_state_resume(const emu_snapshot *snapshot)
+{
+    uint32_t usz = 0;
+    if (!snapshot_read(snapshot, &usz, sizeof(usz)))
+        return false;
+    if (!usz || usz != (uint32_t)fidelity_bus_state_size())
+        return false;
+    void *buf = malloc(usz);
+    if (!buf)
+        return false;
+    bool ok = snapshot_read(snapshot, buf, (int)usz)
+            && fidelity_bus_state_load(buf, usz);
+    free(buf);
+    return ok;
+}
+
 bool memory_suspend(emu_snapshot *snapshot)
 {
     assert(mem_and_flags);
@@ -692,6 +746,8 @@ bool memory_suspend(emu_snapshot *snapshot)
     return snapshot_write(snapshot, &sdram_size, sizeof(sdram_size))
             // TODO: No flags saved. Only RF_EXEC_BREAKPOINT and maybe RF_READ_ONLY are interesting.
             && snapshot_write(snapshot, mem_and_flags, MEM_MAXSIZE)
+            && mmu_suspend(snapshot)
+            && bus_state_suspend(snapshot)
             && misc_suspend(snapshot)
             && keypad_suspend(snapshot)
             && usb_suspend(snapshot)
@@ -714,6 +770,8 @@ bool memory_resume(const emu_snapshot *snapshot)
             && (memory_reset(), true) // To have peripherals register with sched
             && snapshot_read(snapshot, mem_and_flags, MEM_MAXSIZE)
             && memset(mem_and_flags + MEM_MAXSIZE, 0, MEM_MAXSIZE) // Set all flags to 0
+            && mmu_resume(snapshot)
+            && bus_state_resume(snapshot)
             && (memory_fidelity_setup(), true)
             && misc_resume(snapshot)
             && keypad_resume(snapshot)

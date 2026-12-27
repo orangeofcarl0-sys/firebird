@@ -41,6 +41,11 @@ void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
                              uint32_t width, int write);
 void fidelity_bus_snapshot(char *buf, size_t len);
 
+/* Full bus/cache state serialization for emulator snapshots (save/restore). */
+size_t fidelity_bus_state_size(void);
+int fidelity_bus_state_save(void *buf, size_t len);
+int fidelity_bus_state_load(const void *buf, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
