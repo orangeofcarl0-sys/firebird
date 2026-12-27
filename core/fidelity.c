@@ -103,16 +103,19 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->nand_read_delay_us = 0;
             cfg->nand_page_program_us = 500;
             cfg->nand_block_erase_us = 8000;
-            /* Real v14 perfbench (2026-12-27/28) measured both the 16bpp
-             * UI buffer 0x11FDA800..0x12000000 and the 4bpp gray buffer
-             * 0x11FB5000..0x11FDA800 as uncached-slow: 20x38400 word reads
-             * took 5146 timer ticks (32768 Hz) vs 1542 ticks for cached
-             * 0x100E0000, i.e. ~143 ns/word extra latency.  Include the
-             * whole [0x11FB5000,0x12000000) range and calibrate the penalty
-             * from that direct measurement (real45 baseline, 2026-12-28). */
+            /* Real v14 perfbench measured both the 16bpp UI buffer
+             * 0x11FDA800..0x12000000 and the 4bpp gray buffer
+             * 0x11FB5000..0x11FDA800 as equally slow (20x38400 word reads:
+             * 5146 ticks vs 1542 cached), so cover the whole region.
+             * NOTE: uncached_access_ns is only a legacy phenomenological
+             * knob: a 143 ns/word effective value was tried and rejected
+             * because it conflates cache/TLB, SDRAM burst, bus arbitration,
+             * LCD DMA, and base CPU CPI into one constant. Keep the old
+             * placeholder until a layered MMU/cache/bus/DMA model is built
+             * and calibrated against multiple access patterns. */
             cfg->uncached_lo = 0x11FB5000;
             cfg->uncached_hi = 0x12000000;
-            cfg->uncached_access_ns = 143;
+            cfg->uncached_access_ns = 20;
             break;
         case FIDELITY_PROFILE_IDEAL:
         default:
