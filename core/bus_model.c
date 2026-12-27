@@ -20,6 +20,8 @@
 
 static uint8_t bus_phys_map[BUS_MAX_PAGES];
 static uint8_t bus_va_map[BUS_MAX_PAGES];
+/* Per-4KiB-page 4 nibbles of attributes for 1KiB fine/tiny VA subpages. */
+static uint16_t bus_va_sub[BUS_MAX_PAGES];
 static uint8_t bus_default_attr = BUS_MAP_VALID;
 
 static uint32_t bus_tag[BUS_MAX_WAYS][BUS_MAX_SETS];
@@ -65,6 +67,7 @@ void fidelity_bus_reset(void)
 {
     memset(bus_phys_map, 0, sizeof(bus_phys_map));
     memset(bus_va_map, 0, sizeof(bus_va_map));
+    memset(bus_va_sub, 0, sizeof(bus_va_sub));
     bus_default_attr = BUS_MAP_VALID;
     bus_clock = 0;
     bus_hits = bus_misses = bus_line_fills = 0;
@@ -81,6 +84,7 @@ void fidelity_bus_mmu_clear(void)
 {
     memset(bus_phys_map, 0, sizeof(bus_phys_map));
     memset(bus_va_map, 0, sizeof(bus_va_map));
+    memset(bus_va_sub, 0, sizeof(bus_va_sub));
 }
 
 void fidelity_bus_mmu_set_default(int cacheable, int bufferable)
@@ -119,7 +123,38 @@ void fidelity_bus_mmu_map_va(uint32_t va, uint32_t size,
 {
     /* VIVT model: attributes are keyed by VA (MVA), not by PA, so two VAs
      * aliasing one PA may carry different cache policies. */
+    if (size && size < 0x1000u) {
+        /* Propagate small mappings at 1KiB subpage granularity. */
+        uint64_t start = va >> 10;
+        uint64_t end = ((uint64_t)va + size - 1u) >> 10;
+        uint8_t attr = BUS_MAP_VALID |
+                       (cacheable ? BUS_MAP_CACHE : 0) |
+                       (bufferable ? BUS_MAP_BUF : 0);
+        for (uint64_t p = start; p <= end && p < (BUS_MAX_PAGES * 4ull); p++) {
+            uint32_t page = (uint32_t)(p >> 2);
+            uint32_t sub = (uint32_t)(p & 3);
+            uint16_t shift = sub * 4;
+            bus_va_sub[page] = (uint16_t)((bus_va_sub[page] & ~(0xFu << shift)) |
+                                          ((uint16_t)attr << shift));
+        }
+        return;
+    }
     bus_map_table(bus_va_map, va, size, cacheable, bufferable);
+}
+
+void fidelity_bus_mmu_map_va_1k(uint32_t va, int cacheable, int bufferable)
+{
+    uint32_t p = va >> 10;
+    if (p >= BUS_MAX_PAGES * 4u)
+        return;
+    uint32_t page = p >> 2;
+    uint32_t sub = p & 3;
+    uint16_t shift = sub * 4;
+    uint8_t attr = BUS_MAP_VALID |
+                   (cacheable ? BUS_MAP_CACHE : 0) |
+                   (bufferable ? BUS_MAP_BUF : 0);
+    bus_va_sub[page] = (uint16_t)((bus_va_sub[page] & ~(0xFu << shift)) |
+                                  ((uint16_t)attr << shift));
 }
 
 void fidelity_bus_cache_invalidate(void)
@@ -266,24 +301,35 @@ static void bus_add_cycles(uint64_t cycles)
     cycle_count_delta += (int)cycles;
 }
 
-static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva)
+static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva, int use_va)
 {
-    uint32_t vpage = mva >> BUS_PAGE_SHIFT;
-    if (vpage < BUS_MAX_PAGES && (bus_va_map[vpage] & BUS_MAP_VALID))
-        return bus_va_map[vpage];
+    if (use_va) {
+        uint32_t sp = mva >> 10;
+        uint32_t spage = sp >> 2;
+        uint8_t sattr = 0;
+        if (spage < BUS_MAX_PAGES) {
+            uint16_t v = bus_va_sub[spage];
+            sattr = (uint8_t)((v >> ((sp & 3) * 4)) & 0xF);
+        }
+        if (sattr & BUS_MAP_VALID)
+            return sattr;
+        uint32_t vpage = mva >> BUS_PAGE_SHIFT;
+        if (vpage < BUS_MAX_PAGES && (bus_va_map[vpage] & BUS_MAP_VALID))
+            return bus_va_map[vpage];
+    }
     uint32_t ppage = phys >> BUS_PAGE_SHIFT;
     if (ppage < BUS_MAX_PAGES && (bus_phys_map[ppage] & BUS_MAP_VALID))
         return bus_phys_map[ppage];
     return bus_default_attr;
 }
 
-void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
-                             uint32_t width, int write)
+static void bus_access_impl(uint32_t phys, uint32_t mva,
+                            uint32_t width, int write, int use_va)
 {
     if (!fb_fidelity.bus_model)
         return;
     (void)width; /* single 32-bit AHB transaction; LDM/STM arrive per word */
-    uint8_t attr = bus_lookup_attr(phys, mva);
+    uint8_t attr = bus_lookup_attr(phys, mva, use_va);
     int cacheable = (attr & BUS_MAP_CACHE) != 0;
     int bufferable = (attr & BUS_MAP_BUF) != 0;
     /* ARM926EJ-S: no translation when MMU off; D-cache only operates when
@@ -311,8 +357,8 @@ void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
     uint32_t line_bytes = line_words * 4u;
     uint32_t sets = bus_sets();
     uint32_t ways = bus_ways();
-    /* VIVT: tag/index use MVA; cacheability uses MVA attributes. */
-    uint32_t cache_addr = mva;
+    /* VIVT: tag/index use MVA; legacy physical wrapper uses PA. */
+    uint32_t cache_addr = use_va ? mva : phys;
     uint32_t tag = cache_addr / line_bytes;
     uint32_t idx = tag % sets;
     uint32_t way, lru_way = 0, lru_age = 0xffffffffu;
@@ -378,10 +424,16 @@ void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
     bus_add_cycles(fill);
 }
 
+void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
+                             uint32_t width, int write)
+{
+    bus_access_impl(phys, mva, width, write, 1);
+}
+
 void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 {
-    /* Legacy/MMIO wrapper: no separate VA is available; use phys as key. */
-    fidelity_bus_access_mva(phys, phys, width, write);
+    /* Legacy wrapper: use the same numeric address as PA and MVA. */
+    bus_access_impl(phys, phys, width, write, 1);
 }
 
 void fidelity_bus_snapshot(char *buf, size_t len)
@@ -417,9 +469,15 @@ void fidelity_bus_snapshot(char *buf, size_t len)
         uint32_t vg = 0x11FB5000u >> BUS_PAGE_SHIFT;
         uint32_t vf = 0x11FDA800u >> BUS_PAGE_SHIFT;
         uint32_t vc = 0x100E0000u >> BUS_PAGE_SHIFT;
-        uint8_t a_gray = (bus_va_map[vg] & BUS_MAP_VALID) ? bus_va_map[vg] : bus_phys_map[vg];
-        uint8_t a_fb   = (bus_va_map[vf] & BUS_MAP_VALID) ? bus_va_map[vf] : bus_phys_map[vf];
-        uint8_t a_cached = (bus_va_map[vc] & BUS_MAP_VALID) ? bus_va_map[vc] : bus_phys_map[vc];
+        uint8_t s_gray = (uint8_t)(bus_va_sub[vg] & 0xF);
+        uint8_t s_fb   = (uint8_t)(bus_va_sub[vf] & 0xF);
+        uint8_t s_c    = (uint8_t)(bus_va_sub[vc] & 0xF);
+        uint8_t a_gray = (s_gray & BUS_MAP_VALID) ? s_gray :
+                         (bus_va_map[vg] & BUS_MAP_VALID) ? bus_va_map[vg] : bus_phys_map[vg];
+        uint8_t a_fb   = (s_fb & BUS_MAP_VALID) ? s_fb :
+                         (bus_va_map[vf] & BUS_MAP_VALID) ? bus_va_map[vf] : bus_phys_map[vf];
+        uint8_t a_cached = (s_c & BUS_MAP_VALID) ? s_c :
+                           (bus_va_map[vc] & BUS_MAP_VALID) ? bus_va_map[vc] : bus_phys_map[vc];
         snprintf(buf + n, len - n, " attr_gray=%02x attr_fb=%02x attr_cached=%02x cpu_ctl=%08x",
                  a_gray, a_fb, a_cached, arm.control);
     }

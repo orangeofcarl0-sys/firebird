@@ -293,8 +293,8 @@ static void fidelity_bus_sync_mmu(void)
             for (uint32_t j = 0; j < 1024; j++) {
                 uint32_t pe = t[j];
                 if ((pe & 3) == 1 || (pe & 3) == 2 || (pe & 3) == 3) {
-                    fidelity_bus_mmu_map_va(vbase | (j << 10), 0x400u,
-                                            (pe >> 3) & 1, (pe >> 2) & 1);
+                    fidelity_bus_mmu_map_va_1k(vbase | (j << 10),
+                                               (pe >> 3) & 1, (pe >> 2) & 1);
                 }
             }
         }

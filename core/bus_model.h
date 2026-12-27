@@ -22,6 +22,7 @@ void fidelity_bus_mmu_map(uint32_t phys, uint32_t size,
                           int cacheable, int bufferable);
 void fidelity_bus_mmu_map_va(uint32_t va, uint32_t size,
                              int cacheable, int bufferable);
+void fidelity_bus_mmu_map_va_1k(uint32_t va, int cacheable, int bufferable);
 void fidelity_bus_mmu_set_default(int cacheable, int bufferable);
 void fidelity_bus_cache_invalidate(void);
 void fidelity_bus_cache_clean(void);

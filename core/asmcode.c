@@ -2,6 +2,8 @@
 #include "debug.h"
 #include "mmu.h"
 #include "mem.h"
+#include "fidelity.h"
+#include "bus_model.h"
 
 //TODO: Read breakpoints, alignment checks
 
@@ -25,12 +27,16 @@ uint32_t FASTCALL read_word(uint32_t addr)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 4, 0);
             return mmio_read_word(entry);
         }
     }
 
     entry += addr;
 
+    if (fb_fidelity.bus_model && (RAM_FLAGS(entry & ~3) & DO_READ_ACTION))
+        read_action((void*)entry, 4, addr);
     return *(uint32_t*)entry;
 }
 
@@ -50,12 +56,16 @@ uint32_t FASTCALL read_byte(uint32_t addr)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 1, 0);
             return mmio_read_byte(entry);
         }
     }
 
     entry += addr;
 
+    if (fb_fidelity.bus_model && (RAM_FLAGS(entry & ~3) & DO_READ_ACTION))
+        read_action((void*)entry, 1, addr);
     return *(uint8_t*)entry;
 }
 
@@ -76,12 +86,16 @@ uint32_t FASTCALL read_half(uint32_t addr)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 2, 0);
             return mmio_read_half(entry);
         }
     }
 
     entry += addr;
 
+    if (fb_fidelity.bus_model && (RAM_FLAGS(entry & ~3) & DO_READ_ACTION))
+        read_action((void*)entry, 2, addr);
     return *(uint16_t*)entry;
 }
 
@@ -101,6 +115,8 @@ void FASTCALL write_byte(uint32_t addr, uint32_t value)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 1, 1);
             return mmio_write_byte(entry, value);
         }
     }
@@ -108,7 +124,7 @@ void FASTCALL write_byte(uint32_t addr, uint32_t value)
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry, 0, 4, 0);
+        write_action((void*) entry, value, 1, addr);
     *(uint8_t*)entry = value;
 }
 
@@ -129,6 +145,8 @@ void FASTCALL write_half(uint32_t addr, uint32_t value)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 2, 1);
             return mmio_write_half(entry, value);
         }
     }
@@ -136,7 +154,7 @@ void FASTCALL write_half(uint32_t addr, uint32_t value)
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry, 0, 4, 0);
+        write_action((void*) entry, value, 2, addr);
     *(uint16_t*)entry = value;
 }
 
@@ -156,12 +174,14 @@ void FASTCALL write_word(uint32_t addr, uint32_t value)
         {
             entry &= ~AC_FLAGS;
             entry += addr;
+            if (fb_fidelity.bus_model)
+                fidelity_bus_access_mva(entry, addr, 4, 1);
             return mmio_write_word(entry, value);
         }
     }
     entry += addr;
 
     if(RAM_FLAGS(entry & ~3) & DO_WRITE_ACTION)
-        write_action((void*) entry, 0, 4, 0);
+        write_action((void*) entry, value, 4, addr);
     *(uint32_t*)entry = value;
 }
