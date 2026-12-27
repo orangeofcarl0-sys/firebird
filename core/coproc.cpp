@@ -4,6 +4,15 @@
 #include "fidelity.h"
 #include "bus_model.h"
 
+static uint32_t cp15_mva_pa(uint32_t mva)
+{
+    uint8_t status = 0;
+    uint32_t pa = mmu_translate(mva, false, NULL, &status);
+    if (status & 0x0F) /* translation/domain/permission fault */
+        return 0xFFFFFFFFu;
+    return pa;
+}
+
 void do_cp15_mrc(uint32_t insn)
 {
     uint32_t value;
@@ -36,10 +45,10 @@ void do_cp15_mrc(uint32_t insn)
             value = arm.fault_address;
             break;
         case 0x07006A: /* MRC p15, 0, <Rd>, c7, c10, 3: Test and clean DCache */
-            value = 1 << 30;
+            value = fidelity_bus_cache_test_clean(0);
             break;
         case 0x07006E: /* MRC p15, 0, <Rd>, c7, c14, 3: Test, clean, and invalidate DCache */
-            value = 1 << 30;
+            value = fidelity_bus_cache_test_clean(1);
             break;
         case 0x0D0000: /* MRC p15, 0, <Rd>, c13, c0, 0: Read FCSE PID */
             value = 0;
@@ -89,7 +98,7 @@ void do_cp15_mcr(uint32_t insn)
                 cp15_addr_cache_flush();
                 if (fb_fidelity.bus_model)
                     fidelity_bus_cache_invalidate();
-            } else if (change & ((1u << 2) | (1u << 12))) {
+            } else if (change & (1u << 2)) { // D-cache enable changed
                 if (fb_fidelity.bus_model)
                     fidelity_bus_cache_invalidate();
             }
@@ -123,10 +132,14 @@ void do_cp15_mcr(uint32_t insn)
         case 0x080007: /* MCR p15, 0, <Rd>, c8, c7, 0: Invalidate TLB */
         case 0x080025: /* MCR p15, 0, <Rd>, c8, c5, 1: Invalidate instruction TLB entry */
         case 0x080027: /* MCR p15, 0, <Rd>, c8, c7, 1: Invalidate TLB (used by polydumper) */
+        case 0x080006: /* MCR p15, 0, <Rd>, c8, c6, 0: Invalidate data TLB */
+        case 0x080026: /* MCR p15, 0, <Rd>, c8, c6, 1: Invalidate data TLB entry */
+            cp15_addr_cache_flush();
+            break;
         case 0x070005: /* MCR p15, 0, <Rd>, c7, c5, 0: Invalidate ICache */
         case 0x070025: /* MCR p15, 0, <Rd>, c7, c5, 1: Invalidate ICache line */
             /* D-cache is unaffected by I-cache invalidate.  I-cache is not
-             * modeled yet, so only flush translations. */
+             * modeled yet, so only flush translations/host translations. */
             cp15_addr_cache_flush();
             break;
         case 0x070007: /* MCR p15, 0, <Rd>, c7, c7, 0: Invalidate ICache and DCache */
@@ -134,20 +147,35 @@ void do_cp15_mcr(uint32_t insn)
             if (fb_fidelity.bus_model)
                 fidelity_bus_cache_invalidate();
             break;
-
-        case 0x080006: /* MCR p15, 0, <Rd>, c8, c6, 0: Invalidate data TLB */
-        case 0x080026: /* MCR p15, 0, <Rd>, c8, c6, 1: Invalidate data TLB entry */
-        case 0x070026: /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
-        case 0x07002E: /* MCR p15, 0, <Rd>, c7, c14, 1: Clean and invalidate single DCache entry */
-            /* Coarse model: whole-cache invalidate for any single-line op. */
-            if (fb_fidelity.bus_model)
-                fidelity_bus_cache_invalidate();
+        case 0x070026: { /* MCR p15, 0, <Rd>, c7, c6, 1: Invalidate single DCache entry */
+            if (fb_fidelity.bus_model) {
+                uint32_t pa = cp15_mva_pa(value);
+                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_invalidate_line(pa);
+            }
             break;
-        case 0x07002A: /* MCR p15, 0, <Rd>, c7, c10, 1: Clean DCache line */
-            if (fb_fidelity.bus_model)
-                fidelity_bus_cache_clean();
+        }
+        case 0x07002A: { /* MCR p15, 0, <Rd>, c7, c10, 1: Clean DCache line */
+            if (fb_fidelity.bus_model) {
+                uint32_t pa = cp15_mva_pa(value);
+                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_clean_line(pa);
+            }
+            break;
+        }
+        case 0x07002E: { /* MCR p15, 0, <Rd>, c7, c14, 1: Clean and invalidate single DCache entry */
+            if (fb_fidelity.bus_model) {
+                uint32_t pa = cp15_mva_pa(value);
+                if (pa != 0xFFFFFFFFu) fidelity_bus_cache_clean_invalidate_line(pa);
+            }
+            break;
+        }
+        case 0x07006A: /* MCR p15, 0, <Rd>, c7, c10, 3: Test and clean DCache */
+            (void)fidelity_bus_cache_test_clean(0);
+            break;
+        case 0x07006E: /* MCR p15, 0, <Rd>, c7, c14, 3: Test, clean, and invalidate DCache */
+            (void)fidelity_bus_cache_test_clean(1);
             break;
         case 0x07008A: /* MCR p15, 0, <Rd>, c7, c10, 4: Drain write buffer */
+            break;
         case 0x0F0000: /* MCR p15, 0, <Rd>, c15, c0, 0: Debug Override Register */
             #ifdef SUPPORT_LINUX
                 // Normally ignored, but somehow needed for linux to boot correctly

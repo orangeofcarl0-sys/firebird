@@ -55,7 +55,9 @@ void *phys_mem_ptr(uint32_t addr, uint32_t size) {
 
 uint32_t phys_mem_addr(void *ptr) {
     int i;
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)(sizeof(mem_areas)/sizeof(*mem_areas)); i++) {
+        if (!mem_areas[i].size)
+            continue;
         uint32_t offset = (uint8_t *)ptr - mem_areas[i].ptr;
         if (offset < mem_areas[i].size)
             return mem_areas[i].base + offset;
@@ -122,15 +124,15 @@ void memory_fidelity_setup(void) {
         for (int a = 0; a < (int)(sizeof(mem_areas)/sizeof(*mem_areas)); a++) {
             if (!mem_areas[a].size)
                 continue;
-            if (a == 0) /* Boot ROM: reads only, no writes */
-                continue;
             uint32_t lo = mem_areas[a].base;
             uint32_t hi = lo + mem_areas[a].size;
             for (uint32_t x = lo & ~3u; x < hi; x += 4) {
                 uint8_t *p = phys_mem_ptr(x, 4);
                 if (!p) continue;
                 uint32_t fl = RAM_FLAGS(p);
-                fl |= RF_READ_BREAKPOINT | RF_WRITE_BREAKPOINT;
+                fl |= RF_READ_BREAKPOINT;
+                if (a != 0) /* Boot ROM is read-only */
+                    fl |= RF_WRITE_BREAKPOINT;
                 RAM_FLAGS(p) = fl;
             }
         }
@@ -172,6 +174,8 @@ static int fidelity_uncached_access(uint32_t addr) {
 SYSVABI void read_action(void *ptr, uint32_t width) {
     uint32_t addr = phys_mem_addr(ptr);
     if (rdwatch_active && addr >= rdwatch_lo && addr < rdwatch_hi) {
+        if (fb_fidelity.bus_model)
+            fidelity_bus_access(addr, width, 0);
         uint32_t page = (addr - rdwatch_lo) >> 12;
         rdwatch_bmp[page >> 3] |= (uint8_t)(1u << (page & 7));
         uint32_t page_pa = rdwatch_lo + (page << 12);

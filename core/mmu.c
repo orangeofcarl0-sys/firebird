@@ -265,9 +265,10 @@ static void fidelity_bus_sync_mmu(void)
         return;
     fidelity_bus_mmu_clear();
     if (!(arm.control & 1)) {
-        /* MMU off: flat physical memory; treat RAM as cacheable/bufferable
-         * unless the detailed cache-enable policy is calibrated later. */
-        fidelity_bus_mmu_set_default(1, 1);
+        /* MMU off: ARMv5 has no translation attributes; treat accesses as
+         * non-cacheable, non-bufferable (cache policy gated separately by
+         * CP15 control bits when calibrated). */
+        fidelity_bus_mmu_set_default(0, 0);
         return;
     }
     for (uint32_t i = 0; i < 0x1000; i++) {
@@ -297,8 +298,9 @@ static void fidelity_bus_sync_mmu(void)
                     fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
                                          (pe >> 3) & 1, (pe >> 2) & 1);
                 } else if ((pe & 3) == 3) { /* 1 KiB tiny page */
+                    /* ARMv5 tiny descriptor: C=bit4, B=bit3, AP=bits5-6. */
                     fidelity_bus_mmu_map(pe & 0xFFFFFC00u, 0x400u,
-                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                                         (pe >> 4) & 1, (pe >> 3) & 1);
                 }
             }
         }
