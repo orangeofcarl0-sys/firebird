@@ -168,11 +168,13 @@ void do_cp15_mcr(uint32_t insn)
             }
             break;
         }
-        case 0x07006A: /* MCR p15, 0, <Rd>, c7, c10, 3: Test and clean DCache */
-            (void)fidelity_bus_cache_test_clean(0);
+        case 0x07006A: /* MCR p15, 0, <Rd>, c7, c10, 3: clean DCache */
+            while (!(fidelity_bus_cache_test_clean(0) & (1u << 30)))
+                ;
             break;
-        case 0x07006E: /* MCR p15, 0, <Rd>, c7, c14, 3: Test, clean, and invalidate DCache */
-            (void)fidelity_bus_cache_test_clean(1);
+        case 0x07006E: /* MCR p15, 0, <Rd>, c7, c14, 3: clean+invalidate DCache */
+            while (!(fidelity_bus_cache_test_clean(1) & (1u << 30)))
+                ;
             break;
         case 0x07008A: /* MCR p15, 0, <Rd>, c7, c10, 4: Drain write buffer */
             break;

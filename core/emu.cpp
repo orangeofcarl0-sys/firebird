@@ -357,7 +357,8 @@ bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapsh
     uint8_t *rom = mem_areas[0].ptr;
     memset(rom, -1, 0x80000);
     for (int i = 0x00000; i < 0x80000; i += 4)
-        RAM_FLAGS(&rom[i]) = RF_READ_ONLY;
+        RAM_FLAGS(&rom[i]) = RF_READ_ONLY |
+            (fb_fidelity.bus_model ? RF_READ_BREAKPOINT : 0);
 
     /* Load the ROM */
     FILE *f = fopen_utf8(path_boot1.c_str(), "rb");

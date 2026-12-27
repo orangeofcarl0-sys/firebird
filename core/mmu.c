@@ -297,10 +297,12 @@ static void fidelity_bus_sync_mmu(void)
                 if ((pe & 3) == 2) { /* 4 KiB small page */
                     fidelity_bus_mmu_map(pe & 0xFFFFF000u, 0x1000u,
                                          (pe >> 3) & 1, (pe >> 2) & 1);
-                } else if ((pe & 3) == 3) { /* 1 KiB tiny page */
-                    /* ARMv5 tiny descriptor: C=bit4, B=bit3, AP=bits5-6. */
+                } else if ((pe & 3) == 1) { /* 64 KiB large page (fine table) */
+                    fidelity_bus_mmu_map(pe & 0xFFFF0000u, 0x10000u,
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
+                } else if ((pe & 3) == 3) { /* 1 KiB tiny page: AP=bits5:4, C=bit3, B=bit2 */
                     fidelity_bus_mmu_map(pe & 0xFFFFFC00u, 0x400u,
-                                         (pe >> 4) & 1, (pe >> 3) & 1);
+                                         (pe >> 3) & 1, (pe >> 2) & 1);
                 }
             }
         }

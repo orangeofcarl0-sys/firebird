@@ -33,6 +33,7 @@ static uint64_t bus_uncached_reads, bus_uncached_writes;
 static uint64_t bus_cacheable_reads, bus_cacheable_writes;
 static uint64_t bus_write_throughs, bus_dirty_writebacks;
 static uint64_t bus_fill_cycles_total, bus_writeback_cycles_total,
+                bus_write_through_cycles_total,
                 bus_uncached_read_cycles_total, bus_uncached_write_cycles_total;
 
 static uint32_t bus_line_words(void)
@@ -69,6 +70,7 @@ void fidelity_bus_reset(void)
     bus_cacheable_reads = bus_cacheable_writes = 0;
     bus_write_throughs = bus_dirty_writebacks = 0;
     bus_fill_cycles_total = bus_writeback_cycles_total =
+        bus_write_through_cycles_total =
         bus_uncached_read_cycles_total = bus_uncached_write_cycles_total = 0;
     fidelity_bus_cache_invalidate();
 }
@@ -170,18 +172,53 @@ void fidelity_bus_cache_clean_invalidate_line(uint32_t phys)
     }
 }
 
+static int bus_any_dirty(void)
+{
+    uint32_t ways = bus_ways(), sets = bus_sets();
+    for (uint32_t w = 0; w < ways; w++)
+        for (uint32_t s = 0; s < sets; s++)
+            if (bus_valid[w][s] && bus_dirty[w][s])
+                return 1;
+    return 0;
+}
+
+static int bus_any_valid(void)
+{
+    uint32_t ways = bus_ways(), sets = bus_sets();
+    for (uint32_t w = 0; w < ways; w++)
+        for (uint32_t s = 0; s < sets; s++)
+            if (bus_valid[w][s])
+                return 1;
+    return 0;
+}
+
 uint32_t fidelity_bus_cache_test_clean(int invalidate)
 {
     if (!fb_fidelity.bus_model)
         return 1u << 30;
     uint32_t ways = bus_ways(), sets = bus_sets();
+    if (invalidate) {
+        /* Test, clean, and invalidate: process one valid line per call;
+         * clean dirty line then invalidate. Return bit30=1 when all valid
+         * lines (clean or dirty) have been processed. */
+        for (uint32_t w = 0; w < ways; w++) {
+            for (uint32_t s = 0; s < sets; s++) {
+                if (bus_valid[w][s]) {
+                    if (bus_dirty[w][s])
+                        bus_writeback_line(w, s);
+                    bus_valid[w][s] = 0;
+                    bus_dirty[w][s] = 0;
+                    return bus_any_valid() ? 0 : (1u << 30);
+                }
+            }
+        }
+        return 1u << 30;
+    }
     for (uint32_t w = 0; w < ways; w++) {
         for (uint32_t s = 0; s < sets; s++) {
             if (bus_valid[w][s] && bus_dirty[w][s]) {
                 bus_writeback_line(w, s);
-                if (invalidate)
-                    bus_valid[w][s] = 0;
-                return 0; /* dirty lines may remain; caller must report next */
+                return bus_any_dirty() ? 0 : (1u << 30);
             }
         }
     }
@@ -260,8 +297,7 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
         bus_cacheable_writes++;
         bus_write_throughs++;
         uint32_t cycles = fb_fidelity.bus_uncached_write_cycles;
-        bus_uncached_writes++;
-        bus_uncached_write_cycles_total += cycles;
+        bus_write_through_cycles_total += cycles;
         bus_add_cycles(cycles);
         for (way = 0; way < ways; way++) {
             if (bus_valid[way][idx] && bus_tag[way][idx] == tag) {
@@ -320,7 +356,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
     snprintf(buf, len,
              "bus_model=%u line_words=%u ways=%u sets=%u hit=%u fill=%u wb=%u uncR=%u uncW=%u "
              "hits=%llu misses=%llu fills=%llu cR=%llu cW=%llu uncR_n=%llu uncW_n=%llu "
-             "wet=%llu wback=%llu fill_cyc=%llu wb_cyc=%llu uncR_cyc=%llu uncW_cyc=%llu",
+             "wet=%llu wback=%llu fill_cyc=%llu wb_cyc=%llu wt_cyc=%llu uncR_cyc=%llu uncW_cyc=%llu",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
              fb_fidelity.bus_line_fill_cycles,
@@ -338,6 +374,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              (unsigned long long)bus_dirty_writebacks,
              (unsigned long long)bus_fill_cycles_total,
              (unsigned long long)bus_writeback_cycles_total,
+             (unsigned long long)bus_write_through_cycles_total,
              (unsigned long long)bus_uncached_read_cycles_total,
              (unsigned long long)bus_uncached_write_cycles_total);
     size_t n = strlen(buf);

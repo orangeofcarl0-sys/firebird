@@ -308,21 +308,27 @@ void apb_write_word(uint32_t addr, uint32_t value) {
 }
 
 uint32_t FASTCALL mmio_read_byte(uint32_t addr) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 1, 0);
     return read_byte_map[addr >> 26](addr);
 }
 uint32_t FASTCALL mmio_read_half(uint32_t addr) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 2, 0);
     return read_half_map[addr >> 26](addr);
 }
 uint32_t FASTCALL mmio_read_word(uint32_t addr) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 4, 0);
     return read_word_map[addr >> 26](addr);
 }
 void FASTCALL mmio_write_byte(uint32_t addr, uint32_t value) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 1, 1);
     write_byte_map[addr >> 26](addr, value);
 }
 void FASTCALL mmio_write_half(uint32_t addr, uint32_t value) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 2, 1);
     write_half_map[addr >> 26](addr, value);
 }
 void FASTCALL mmio_write_word(uint32_t addr, uint32_t value) {
+    if (fb_fidelity.bus_model) fidelity_bus_access(addr, 4, 1);
     write_word_map[addr >> 26](addr, value);
 }
 
