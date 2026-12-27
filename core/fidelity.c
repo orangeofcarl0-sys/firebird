@@ -86,6 +86,9 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_line_writeback_cycles = 29;
     cfg->bus_uncached_read_cycles = 21;
     cfg->bus_uncached_write_cycles = 21;
+    cfg->bus_icache_line_words = 8;
+    cfg->bus_icache_sets = 128;
+    cfg->bus_icache_ways = 4;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -256,6 +259,13 @@ void fidelity_init(void)
     fb_fidelity.bus_uncached_write_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_UNCACHED_WRITE_CYCLES",
         fb_fidelity.bus_uncached_write_cycles);
+    fb_fidelity.bus_icache_line_words = fidelity_env_u32(
+        "FB_FIDELITY_BUS_ICACHE_LINE_WORDS",
+        fb_fidelity.bus_icache_line_words);
+    fb_fidelity.bus_icache_sets = fidelity_env_u32(
+        "FB_FIDELITY_BUS_ICACHE_SETS", fb_fidelity.bus_icache_sets);
+    fb_fidelity.bus_icache_ways = fidelity_env_u32(
+        "FB_FIDELITY_BUS_ICACHE_WAYS", fb_fidelity.bus_icache_ways);
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
     if (trace_path && *trace_path)
@@ -336,7 +346,7 @@ void fidelity_snapshot(char *buf, size_t len)
     fidelity_init();
     if (!buf || !len)
         return;
-    snprintf(buf, len,
+    int written = snprintf(buf, len,
              "profile=%s usb_prime_us=%u usb_complete_us=%u usb_echo_us=%u "
              "usb_chunk_us=%u usb_timeout_ms=%u usb_backpressure=%u "
              "usb_drop_prime_after=%u usbip_poll_us=%u usb_td_error_after=%u usb_td_error_flags=%02x nand_read_us=%u nand_page_us=%u nand_erase_us=%u nand_gc_us=%u "
@@ -367,7 +377,9 @@ void fidelity_snapshot(char *buf, size_t len)
              pmu.clocks,
              pmu.clocks_suspect_count,
              fidelity_trace_fp ? fidelity_trace_path : "-");
-    size_t n = strlen(buf);
+    if (written < 0 || (size_t)written >= len)
+        return;
+    size_t n = (size_t)written;
     if (n + 1 < len) {
         buf[n++] = ' ';
         fidelity_bus_snapshot(buf + n, len - n);

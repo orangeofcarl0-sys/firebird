@@ -85,14 +85,11 @@ void do_cp15_mcr(uint32_t insn)
             if ((value & 0xFFFF8CF0) != 0x00050070)
                 error("Bad or unimplemented control register value: %x (unsupported: %x)\n", value, (value & 0xFFFF8CF8) ^ 0x00050078);
             arm.control = value;
-            if (change & 1) { // MMU is being turned on or off
+            if (change & 1) // MMU is being turned on or off
                 cp15_addr_cache_flush();
-                if (fb_fidelity.bus_model)
-                    fidelity_bus_cache_invalidate();
-            } else if (change & (1u << 2)) { // D-cache enable changed
-                if (fb_fidelity.bus_model)
-                    fidelity_bus_cache_invalidate();
-            }
+            /* ARM926EJ-S does not automatically clean/invalidate either
+             * cache when the M/I/D control bits change; guest software must
+             * perform maintenance explicitly (bus model keeps VIVT tags). */
             break;
         }
         case 0x020000: /* MCR p15, 0, <Rd>, c2, c0, 0: Translation Table Base Register */
@@ -128,15 +125,22 @@ void do_cp15_mcr(uint32_t insn)
             cp15_addr_cache_flush();
             break;
         case 0x070005: /* MCR p15, 0, <Rd>, c7, c5, 0: Invalidate ICache */
-        case 0x070025: /* MCR p15, 0, <Rd>, c7, c5, 1: Invalidate ICache line */
-            /* D-cache is unaffected by I-cache invalidate.  I-cache is not
-             * modeled yet, so only flush translations/host translations. */
+            /* D-cache is unaffected by I-cache invalidate. */
             cp15_addr_cache_flush();
+            if (fb_fidelity.bus_model)
+                fidelity_bus_icache_invalidate();
+            break;
+        case 0x070025: /* MCR p15, 0, <Rd>, c7, c5, 1: Invalidate ICache line */
+            cp15_addr_cache_flush();
+            if (fb_fidelity.bus_model)
+                fidelity_bus_icache_invalidate_line(value);
             break;
         case 0x070007: /* MCR p15, 0, <Rd>, c7, c7, 0: Invalidate ICache and DCache */
             cp15_addr_cache_flush();
-            if (fb_fidelity.bus_model)
+            if (fb_fidelity.bus_model) {
                 fidelity_bus_cache_invalidate();
+                fidelity_bus_icache_invalidate();
+            }
             break;
         case 0x070006: /* MCR p15, 0, <Rd>, c7, c6, 0: Invalidate entire DCache */
             if (fb_fidelity.bus_model)

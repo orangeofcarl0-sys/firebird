@@ -78,6 +78,9 @@ typedef struct fidelity_config {
     uint32_t bus_line_writeback_cycles; /* cycles per dirty line writeback */
     uint32_t bus_uncached_read_cycles;
     uint32_t bus_uncached_write_cycles;
+    uint32_t bus_icache_line_words;  /* default 8 (32 B ARM926 I-cache line) */
+    uint32_t bus_icache_sets;        /* default 128 (16 KiB / 4-way / 32 B) */
+    uint32_t bus_icache_ways;        /* default 4 */
 } fidelity_config_t;
 
 extern fidelity_config_t fb_fidelity;

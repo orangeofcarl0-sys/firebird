@@ -26,10 +26,16 @@ void fidelity_bus_mmu_map_va_1k(uint32_t va, int cacheable, int bufferable);
 void fidelity_bus_mmu_set_default(int cacheable, int bufferable);
 void fidelity_bus_cache_invalidate(void);
 void fidelity_bus_cache_clean(void);
-void fidelity_bus_cache_invalidate_line(uint32_t phys);
-void fidelity_bus_cache_clean_line(uint32_t phys);
-void fidelity_bus_cache_clean_invalidate_line(uint32_t phys);
+void fidelity_bus_cache_invalidate_line(uint32_t mva);
+void fidelity_bus_cache_clean_line(uint32_t mva);
+void fidelity_bus_cache_clean_invalidate_line(uint32_t mva);
 uint32_t fidelity_bus_cache_test_clean(int invalidate);
+/* ARM926EJ-S instruction cache (VIVT, 16 KiB 4-way 8-word / 128 sets).
+ * Timing/tag model only: instruction bytes stay coherent in backing memory. */
+void fidelity_bus_icache_invalidate(void);
+void fidelity_bus_icache_invalidate_line(uint32_t mva);
+int fidelity_bus_icache_access(uint32_t mva);
+int fidelity_bus_icache_access_range(uint32_t mva_start, uint32_t mva_end);
 void fidelity_bus_access(uint32_t phys, uint32_t width, int write);
 void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
                              uint32_t width, int write);

@@ -18,6 +18,8 @@
 #include "mem.h"
 #include "mmu.h"
 #include "translate.h"
+#include "fidelity.h"
+#include "bus_model.h"
 
 // Global CPU state
 struct arm_state arm;
@@ -175,6 +177,26 @@ void *try_ptr(uint32_t addr)
 #endif
 }
 
+static void icache_fetch_read(uint32_t addr, void *ptr)
+{
+    if (!fb_fidelity.bus_model || !ptr)
+        return;
+    uint32_t aligned = addr & ~3u;
+    uint32_t *insnp = (uint32_t *)((uintptr_t)ptr & ~(uintptr_t)3u);
+    uint32_t flags = RAM_FLAGS(insnp);
+    if (!(arm.cpsr_low28 & 0x20) && (flags & RF_CODE_TRANSLATED)) {
+        int index = flags >> RFS_TRANSLATION_INDEX;
+        uint32_t *start = translation_table[index].start_ptr;
+        uint32_t *end = translation_table[index].end_ptr;
+        if (insnp >= start && insnp < end) {
+            uint32_t bytes = (uint32_t)(end - insnp) * 4u;
+            fidelity_bus_icache_access_range(aligned, aligned + bytes);
+            return;
+        }
+    }
+    fidelity_bus_icache_access(aligned);
+}
+
 void * FASTCALL read_instruction(uint32_t addr)
 {
     //There are two different addr_cache formats...
@@ -190,7 +212,9 @@ void * FASTCALL read_instruction(uint32_t addr)
     }
 
     entry += addr;
-    return (void*)entry;
+    void *ptr = (void*)entry;
+    icache_fetch_read(addr, ptr);
+    return ptr;
 #else
     void *ptr = &addr_cache[(addr >> 10) << 1][addr];
     if(unlikely((uintptr_t)ptr & AC_NOT_PTR))
@@ -199,6 +223,7 @@ void * FASTCALL read_instruction(uint32_t addr)
         if (!ptr)
             error("Bad PC: %08x\n", addr);
     }
+    icache_fetch_read(addr, ptr);
     return ptr;
 #endif
 }
