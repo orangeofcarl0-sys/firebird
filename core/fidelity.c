@@ -84,10 +84,16 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_cache_sets = 64;
     cfg->bus_cache_ways = 4;
     cfg->bus_cache_hit_cycles = 0;
-    cfg->bus_line_fill_cycles = 29;
+    /* Jointly fitted to controlled membench45 v2/v3 same-instruction loops
+     * (base 1 cycle/instr): cached hit word 3.64 cycles/load -> +1, half/byte
+     * ~4.55 -> +2; scan linefill 22 with 7 hit words reproduces 64 KiB scan
+     * 46.57 cycles/block (pred 47); uncached scalar read 19 (pred 170 vs
+     * 166.5 cycles/block); same-value load+store delta gives uncached write
+     * 10 cycles/store (pred 250 vs 249). */
+    cfg->bus_line_fill_cycles = 22;
     cfg->bus_line_writeback_cycles = 29;
-    cfg->bus_uncached_read_cycles = 21;
-    cfg->bus_uncached_write_cycles = 21;
+    cfg->bus_uncached_read_cycles = 19;
+    cfg->bus_uncached_write_cycles = 10;
     cfg->bus_icache_line_words = 8;
     cfg->bus_icache_sets = 128;
     cfg->bus_icache_ways = 4;
@@ -98,7 +104,12 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
      * with FB_FIDELITY_BUS_BURST_MIN_WORDS=0. */
     cfg->bus_burst_min_words = 4;
     cfg->bus_burst_setup_cycles = 16;
-    cfg->bus_burst_word_cycles = 1;
+    /* word=2 includes the per-word cached-load hit beat cost (1) so the
+     * uncached LDM4/8 delta over cached hits stays ~20/24 cycles. */
+    cfg->bus_burst_word_cycles = 2;
+    cfg->bus_cache_hit_word_cycles = 1;
+    cfg->bus_cache_hit_half_cycles = 2;
+    cfg->bus_cache_hit_byte_cycles = 2;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -286,6 +297,15 @@ void fidelity_init(void)
     fb_fidelity.bus_burst_word_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_BURST_WORD_CYCLES",
         fb_fidelity.bus_burst_word_cycles);
+    fb_fidelity.bus_cache_hit_word_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_HIT_WORD_CYCLES",
+        fb_fidelity.bus_cache_hit_word_cycles);
+    fb_fidelity.bus_cache_hit_half_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_HIT_HALF_CYCLES",
+        fb_fidelity.bus_cache_hit_half_cycles);
+    fb_fidelity.bus_cache_hit_byte_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_HIT_BYTE_CYCLES",
+        fb_fidelity.bus_cache_hit_byte_cycles);
     /* Invalid env threshold would make saved snapshots reject the config;
      * fall back to the default 4-word burst threshold. */
     if (fb_fidelity.bus_burst_min_words > 16u)
@@ -328,7 +348,10 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_write_buffer_depth != b->bus_write_buffer_depth ||
            a->bus_burst_min_words != b->bus_burst_min_words ||
            a->bus_burst_setup_cycles != b->bus_burst_setup_cycles ||
-           a->bus_burst_word_cycles != b->bus_burst_word_cycles;
+           a->bus_burst_word_cycles != b->bus_burst_word_cycles ||
+           a->bus_cache_hit_word_cycles != b->bus_cache_hit_word_cycles ||
+           a->bus_cache_hit_half_cycles != b->bus_cache_hit_half_cycles ||
+           a->bus_cache_hit_byte_cycles != b->bus_cache_hit_byte_cycles;
 }
 
 void fidelity_reload(void)

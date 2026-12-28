@@ -92,7 +92,16 @@ typedef struct fidelity_config {
      * min_words=0 disables burst modeling. */
     uint32_t bus_burst_min_words;      /* default 4 */
     uint32_t bus_burst_setup_cycles;   /* default 16 */
-    uint32_t bus_burst_word_cycles;    /* default 1 */
+    uint32_t bus_burst_word_cycles;    /* default 2 */
+    /* Cacheable load-hit service cost by access width (cycles added on top
+     * of bus_cache_hit_cycles).  Calibrated by real-member membench45 v2/v3:
+     * unrolled-8 4 KiB hit loops were word 3.64, half 4.57, byte 4.54
+     * cycles/load with the model's 1 cycle/instruction baseline; integer
+     * defaults 1/2/2.  Cached store hits keep using bus_cache_hit_cycles
+     * until the store path is calibrated with an isolated probe. */
+    uint32_t bus_cache_hit_word_cycles;  /* default 1 */
+    uint32_t bus_cache_hit_half_cycles;  /* default 2 */
+    uint32_t bus_cache_hit_byte_cycles;  /* default 2 */
 } fidelity_config_t;
 
 #define FIDELITY_BUS_WBUF_MAX 32u

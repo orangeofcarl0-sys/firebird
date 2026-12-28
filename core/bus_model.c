@@ -644,6 +644,21 @@ static void bus_add_cycles(uint64_t cycles)
     bus_clock_cycles += cycles;
 }
 
+/* Cacheable load-hit service time: legacy base cost plus width-specific
+ * increment (real membench45 v2/v3 shows half/byte loads slower than word
+ * loads on cached reads).  Cached stores keep the legacy base only. */
+static uint32_t bus_read_hit_cycles(uint32_t width)
+{
+    uint32_t extra;
+    switch (width) {
+        case 1: extra = fb_fidelity.bus_cache_hit_byte_cycles; break;
+        case 2: extra = fb_fidelity.bus_cache_hit_half_cycles; break;
+        default: extra = fb_fidelity.bus_cache_hit_word_cycles; break;
+    }
+    uint64_t total = (uint64_t)fb_fidelity.bus_cache_hit_cycles + extra;
+    return total > 0x7fffffffULL ? 0x7fffffffu : (uint32_t)total;
+}
+
 static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva, int use_va)
 {
     if (use_va) {
@@ -948,10 +963,13 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
             if (write) {
                 bus_dirty[way][idx] = 1;
                 bus_cacheable_writes++;
+                /* Cached store hits stay on the legacy base cost until an
+                 * isolated cached-store probe calibrates them. */
+                bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
             } else {
                 bus_cacheable_reads++;
+                bus_add_cycles(bus_read_hit_cycles(width));
             }
-            bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
             return;
         }
         if (!bus_valid[way][idx]) {
@@ -1012,7 +1030,7 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 /* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
  * (host endianness, like the rest of Firebird's snapshot structs). */
 #define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
-#define BUS_PERSIST_VER   4u
+#define BUS_PERSIST_VER   5u
 
 typedef struct bus_persist {
     uint32_t magic;
@@ -1326,7 +1344,8 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              "iline_words=%u iways=%u isets=%u i_hits=%llu i_misses=%llu i_fills=%llu i_fill_cyc=%llu "
              "wbuf_depth=%u wbuf_pend=%u wbuf_queued=%llu wbuf_stores=%llu wbuf_wbacks=%llu "
              "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu "
-             "burst_min=%u burst_setup=%u burst_word=%u burst_txns=%llu burst_words=%llu burst_cyc=%llu",
+             "burst_min=%u burst_setup=%u burst_word=%u burst_txns=%llu burst_words=%llu burst_cyc=%llu "
+             "hit_word=%u hit_half=%u hit_byte=%u",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
              fb_fidelity.bus_line_fill_cycles,
@@ -1366,7 +1385,10 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              fb_fidelity.bus_burst_word_cycles,
              (unsigned long long)bus_burst_txns,
              (unsigned long long)bus_burst_words,
-             (unsigned long long)bus_burst_cycles_total);
+             (unsigned long long)bus_burst_cycles_total,
+             fb_fidelity.bus_cache_hit_word_cycles,
+             fb_fidelity.bus_cache_hit_half_cycles,
+             fb_fidelity.bus_cache_hit_byte_cycles);
     size_t n = strlen(buf);
     if (n >= len)
         return;
