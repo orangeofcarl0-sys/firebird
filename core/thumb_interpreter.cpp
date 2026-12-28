@@ -126,6 +126,11 @@ void cpu_thumb_loop() {
                 cpu_pipe_reset_state();
                 continue; // Debugger changed PC
             }
+            if (cpu_pipe_seen_generation != fidelity_config_generation) {
+                cpu_pipe_seen_generation = fidelity_config_generation;
+                thumb_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+                cpu_pipe_reset_state();
+            }
         }
 
         arm.reg[15] += 2;
@@ -240,27 +245,46 @@ void cpu_thumb_loop() {
 
                 CASE_x2(0xB4): { /* PUSH {reglist[,LR]} */
                     int i;
+                    int count = __builtin_popcount(insn & 0xFFu) +
+                                ((insn & 0x100) ? 1 : 0);
+                    uint32_t start = arm.reg[13] - (uint32_t)count * 4u;
                     uint32_t addr = arm.reg[13];
                     for (i = 8; i >= 0; i--)
                         addr -= (insn >> i & 1) * 4;
                     uint32_t sp = addr;
+                    if (count)
+                        fidelity_bus_burst_begin(start,
+                            (uint32_t)count | 0x80000000u);
                     for (i = 0; i < 8; i++)
                         if (insn >> i & 1)
                             write_word(addr, arm.reg[i]), addr += 4;
                     if (insn & 0x100)
                         write_word(addr, arm.reg[14]);
+                    if (count)
+                        fidelity_bus_burst_end();
                     arm.reg[13] = sp;
                     break;
                 }
 
                 CASE_x2(0xBC): { /* POP {reglist[,PC]} */
                     int i;
+                    int count = __builtin_popcount(insn & 0xFFu) +
+                                ((insn & 0x100) ? 1 : 0);
                     uint32_t addr = arm.reg[13];
+                    uint32_t target = 0;
+                    int pop_pc = (insn & 0x100) != 0;
+                    if (count)
+                        fidelity_bus_burst_begin(addr, (uint32_t)count);
                     for (i = 0; i < 8; i++)
                         if (insn >> i & 1)
                             arm.reg[i] = read_word(addr), addr += 4;
-                    if (insn & 0x100) {
-                        uint32_t target = read_word(addr); addr += 4;
+                    if (pop_pc) {
+                        target = read_word(addr);
+                        addr += 4;
+                    }
+                    if (count)
+                        fidelity_bus_burst_end();
+                    if (pop_pc) {
                         arm.reg[15] = target & ~1;
                         if (pipe_on)
                             cycle_count_delta += (int)branch_pen;

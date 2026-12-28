@@ -110,6 +110,11 @@ void cpu_arm_loop()
                     cpu_pipe_reset_state();
                     continue; // Debugger changed PC
                 }
+                if (cpu_pipe_seen_generation != fidelity_config_generation) {
+                    cpu_pipe_seen_generation = fidelity_config_generation;
+                    cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+                    cpu_pipe_reset_state();
+                }
             }
         }
 #ifndef NO_TRANSLATION

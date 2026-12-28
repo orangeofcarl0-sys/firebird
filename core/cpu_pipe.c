@@ -99,13 +99,17 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
             } else if (type == 2) {
                 /* LDRD: bit20 is 0 in this encoding; loads Rd,Rd+1.
                  * Rt=14 would load PC (unpredictable per architecture). */
-                if ((data & 1u) || data >= 14u)
+                if ((data & 1u) || data >= 14u) {
+                    memset(out, 0, sizeof(*out));
                     return;
+                }
                 out->load_mask |= rbit(data) | rbit(data + 1u);
             } else {
                 /* STRD: stores Rd,Rd+1 (even register pair, Rt<14). */
-                if ((data & 1u) || data >= 14u)
+                if ((data & 1u) || data >= 14u) {
+                    memset(out, 0, sizeof(*out));
                     return;
+                }
                 out->use_mask |= rbit(data) | rbit(data + 1u);
             }
             out->valid = 1;
@@ -133,6 +137,10 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
         } else if ((insn & 0x0F900FF0u) == 0x01000050u) {
             /* ARMv5TE QADD/QSUB/QDADD/QDSUB saturated arithmetic. */
             out->use_mask = rbit(insn & 15u) | rbit((insn >> 16) & 15u);
+            out->valid = 1;
+            return;
+        } else if ((insn & 0xFFF000F0u) == 0xE1200070u) {
+            /* BKPT (no GPR source/dest; debugger trap in interpreter). */
             out->valid = 1;
             return;
         } else if ((insn & 0x0FFFFFD0u) == 0x012FFF10u) {
