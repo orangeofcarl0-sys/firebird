@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "cpu_pipe.h"
+#include "fidelity.h"
 
 static inline uint32_t rbit(unsigned r)
 {
@@ -15,6 +16,36 @@ void cpu_pipe_reset_state(void)
 {
     cpu_pipe_fallback_prev_load = 0;
     cpu_pipe_thumb_prev_load = 0;
+}
+
+void cpu_pipe_runtime_load(cpu_pipe_runtime_cfg_t *cfg)
+{
+    cfg->enabled = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    cfg->load_use_cycles = fb_fidelity.cpu_load_use_cycles;
+    cfg->branch_penalty_cycles = fb_fidelity.cpu_taken_branch_cycles;
+    if (cfg->load_use_cycles > FIDELITY_MAX_CYCLE_COST)
+        cfg->load_use_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (cfg->branch_penalty_cycles > FIDELITY_MAX_CYCLE_COST)
+        cfg->branch_penalty_cycles = FIDELITY_MAX_CYCLE_COST;
+}
+
+void cpu_pipe_runtime_begin(cpu_pipe_runtime_cfg_t *cfg)
+{
+    cpu_pipe_runtime_load(cfg);
+    if (cpu_pipe_seen_generation &&
+        cpu_pipe_seen_generation != fidelity_config_generation)
+        cpu_pipe_reset_state();
+    cpu_pipe_seen_generation = fidelity_config_generation;
+}
+
+int cpu_pipe_runtime_poll(cpu_pipe_runtime_cfg_t *cfg)
+{
+    if (cpu_pipe_seen_generation == fidelity_config_generation)
+        return 0;
+    cpu_pipe_seen_generation = fidelity_config_generation;
+    cpu_pipe_runtime_load(cfg);
+    cpu_pipe_reset_state();
+    return 1;
 }
 
 int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v)

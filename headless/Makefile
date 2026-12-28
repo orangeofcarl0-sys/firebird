@@ -36,14 +36,14 @@ ifeq "$(SUPPORT_LINUX)" "TRUE"
     FLAGS += -DSUPPORT_LINUX
 endif
 
-CFLAGS += -std=c11 $(FLAGS)
-CXXFLAGS += -std=c++11 $(FLAGS)
+CFLAGS += -std=c11 -MMD -MP $(FLAGS)
+CXXFLAGS += -std=c++11 -MMD -MP $(FLAGS)
 LFLAGS +=
 LIBS := -lz
 
 CSOURCES   += ../core/armsnippets_loader.c ../core/casplus.c ../core/des.c ../core/disasm.c ../core/gdbstub.c \
               ../core/interrupt.c ../core/lcd.c ../core/link.c ../core/mem.c ../core/misc.c \
-              ../core/mmu.c ../core/schedule.c ../core/serial.c ../core/sha256.c ../core/fidelity.c ../core/bus_model.c ../core/cpu_pipe.c ../core/usb.c ../core/usbhost.c ../core/usbip.c ../core/usblink.c \
+              ../core/mmu.c ../core/schedule.c ../core/serial.c ../core/sha256.c ../core/fidelity.c ../core/bus_model.c ../core/bus_attr.c ../core/bus_wbuf.c ../core/bus_burst.c ../core/cpu_pipe.c ../core/usb.c ../core/usbhost.c ../core/usbip.c ../core/usblink.c \
               ../core/os/os-linux.c
 
 CPPSOURCES += ../core/arm_interpreter.cpp ../core/coproc.cpp ../core/cpu.cpp ../core/debug.cpp ../core/emu.cpp \
@@ -55,6 +55,8 @@ OBJS += $(patsubst %.c, %.o, $(CSOURCES))
 OBJS += $(patsubst %.cpp, %.o, $(CPPSOURCES))
 
 all: $(OUTPUT)
+
+-include $(OBJS:.o=.d)
 
 %.o: %.S Makefile
 	$(CC) -c $(CFLAGS) $< -o $@
@@ -69,4 +71,4 @@ $(OUTPUT): $(OBJS)
 	$(CXX) $(CXXFLAGS) $(LFLAGS) $^ $(LIBS) -o $@
 
 clean:
-	rm -f $(OBJS) $(OUTPUT)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(OUTPUT)

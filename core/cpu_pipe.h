@@ -37,6 +37,24 @@ extern uint32_t cpu_pipe_thumb_prev_load;
 extern uint32_t cpu_pipe_seen_generation;
 void cpu_pipe_reset_state(void);
 
+/* Shared runtime config snapshot + generation refresh used by the ARM
+ * fallback loop and Thumb interpreter (the x86_64 JIT bakes config at
+ * translation time and keeps live load-use state in %r14d).
+ *   load()  - read/clamp fb_fidelity pipeline fields.
+ *   begin() - initial loop entry: load, reset transient state only if a
+ *             previous generation was seen and changed, then record gen.
+ *   poll()  - per-iteration refresh: on generation change record gen,
+ *             reload cfg, reset transient hazards; returns 1 if changed. */
+typedef struct cpu_pipe_runtime_cfg {
+    int enabled;
+    uint32_t load_use_cycles;
+    uint32_t branch_penalty_cycles;
+} cpu_pipe_runtime_cfg_t;
+
+void cpu_pipe_runtime_load(cpu_pipe_runtime_cfg_t *cfg);
+void cpu_pipe_runtime_begin(cpu_pipe_runtime_cfg_t *cfg);
+int cpu_pipe_runtime_poll(cpu_pipe_runtime_cfg_t *cfg);
+
 #ifdef __cplusplus
 }
 #endif

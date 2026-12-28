@@ -25,32 +25,21 @@
 // Global CPU state
 struct arm_state arm;
 
-static void cpu_pipe_get_cfg(int *on, uint32_t *load_use, uint32_t *branch_pen)
-{
-    *on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
-    *load_use = fb_fidelity.cpu_load_use_cycles;
-    *branch_pen = fb_fidelity.cpu_taken_branch_cycles;
-    if (*load_use > FIDELITY_MAX_CYCLE_COST)
-        *load_use = FIDELITY_MAX_CYCLE_COST;
-    if (*branch_pen > FIDELITY_MAX_CYCLE_COST)
-        *branch_pen = FIDELITY_MAX_CYCLE_COST;
-}
-
 void cpu_arm_loop()
 {
+    cpu_pipe_runtime_cfg_t pipe_cfg;
     int pipe_on;
     uint32_t load_use, branch_pen;
-    cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
-    if (cpu_pipe_seen_generation &&
-        cpu_pipe_seen_generation != fidelity_config_generation)
-        cpu_pipe_reset_state();
-    cpu_pipe_seen_generation = fidelity_config_generation;
+    cpu_pipe_runtime_begin(&pipe_cfg);
+    pipe_on = pipe_cfg.enabled;
+    load_use = pipe_cfg.load_use_cycles;
+    branch_pen = pipe_cfg.branch_penalty_cycles;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 4)
     {
-        if (cpu_pipe_seen_generation != fidelity_config_generation) {
-            cpu_pipe_seen_generation = fidelity_config_generation;
-            cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
-            cpu_pipe_reset_state();
+        if (cpu_pipe_runtime_poll(&pipe_cfg)) {
+            pipe_on = pipe_cfg.enabled;
+            load_use = pipe_cfg.load_use_cycles;
+            branch_pen = pipe_cfg.branch_penalty_cycles;
         }
         arm.reg[15] &= ~0x3; // Align PC
         Instruction *p = static_cast<Instruction*>(read_instruction(arm.reg[15]));
@@ -110,10 +99,10 @@ void cpu_arm_loop()
                     cpu_pipe_reset_state();
                     continue; // Debugger changed PC
                 }
-                if (cpu_pipe_seen_generation != fidelity_config_generation) {
-                    cpu_pipe_seen_generation = fidelity_config_generation;
-                    cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
-                    cpu_pipe_reset_state();
+                if (cpu_pipe_runtime_poll(&pipe_cfg)) {
+                    pipe_on = pipe_cfg.enabled;
+                    load_use = pipe_cfg.load_use_cycles;
+                    branch_pen = pipe_cfg.branch_penalty_cycles;
                 }
             }
         }
