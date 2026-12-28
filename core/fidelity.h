@@ -111,18 +111,30 @@ typedef struct fidelity_config {
      * disables all multi-register modeling; cacheable LDM requires
      * count >= bus_burst_min_words, cacheable STM requires count >= 2.
      * LDM beat is charged for every matched word after the first (including
-     * a new-line miss word which also pays linefill); STM beat is charged
-     * only on WB cache write hits (write-through path and write miss do not
-     * add it; WB write misses are no-write-allocate and use
-     * bus_cache_write_miss_cycles via the write buffer path). */
+     * a new-line miss word which also pays linefill); cacheable WB STM beat
+     * is charged for every matched word after the first on both cache hits
+     * and no-write-allocate write misses (membench47 warmline mixed data);
+     * the write-through STM path preserves per-word timing without it. */
     uint32_t bus_cache_ldm_beat_cycles;  /* default 1 */
-    /* Service interval per scalar word for a cacheable write-back write
-     * miss (no-write-allocate): the store is sent to the write buffer /
-     * external write path instead of allocating a cache line.  Real
-     * membench46 v4 cold burst data (8..2048 stores) fits a 4-entry write
-     * buffer with ~6.22 cycles/store service (depth 4 default in
-     * bus_write_buffer_depth); default 6 documented with ~0.22 residual. */
+    /* Scalar single-word slot for a cacheable write-back write miss
+     * (no-write-allocate): the store is sent to the write buffer / external
+     * write path instead of allocating a cache line.  Real membench46 v4
+     * cold scalar burst data (8..2048 stores) fits a 4-entry write buffer
+     * with ~6.22 cycles/store service (default 6, ~0.22 residual); also the
+     * base single-word slot of the STM burst decomposition below. */
     uint32_t bus_cache_write_miss_cycles; /* default 6 */
+    /* STM write burst decomposition (real membench47 v1, Classic OS4.54.48):
+     * an STM line segment / uncached STM is transferred as an 8-word
+     * full-line burst when aligned full 8 words, otherwise one 4-word burst
+     * when it has >=4 words plus scalar misses for the rest, or all scalar
+     * misses when <4 words.  Defaults: 4-word burst 12 cycles (2 scalar
+     * slots; observed 12.42), 8-word line burst 21 (observed 20.69), and
+     * non-cacheable STM write transaction setup 5 (observed setup ~5).
+     * Cacheable WB write misses split by 32 B line segment; uncached writes
+     * apply the decomposition to the whole register list. */
+    uint32_t bus_stm_burst_cycles;       /* default 12 */
+    uint32_t bus_stm_line_cycles;        /* default 21 */
+    uint32_t bus_stm_setup_cycles;       /* default 5 */
     /* ARM926EJ-S 5-stage pipeline timing hazards.  Only active when
      * bus_model=1; 0 restores the legacy 1 cycle/instruction model.
      * cpu_taken_branch_cycles=2 is the refill penalty on top of the 1-cycle

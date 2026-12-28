@@ -59,6 +59,9 @@ static uint32_t bus_line_pa[BUS_MAX_WAYS][BUS_MAX_SETS];
  * width, kind and external-bus completion deadline (virtual CPU cycles). */
 #define BUS_WB_KIND_STORE     1u
 #define BUS_WB_KIND_WRITEBACK 2u
+/* Cacheable WB no-write-allocate STM line segment burst transaction
+ * (width = segment bytes, value = first word, state/timing only). */
+#define BUS_WB_KIND_STM       3u
 /* Maximum remaining external-bus deadline horizon accepted in persisted
  * state (must stay within the signed cycle_count_delta stall range). */
 #define BUS_WBUF_DUE_MAX      0x7FFFFFFFULL
@@ -94,6 +97,22 @@ static int bus_multi_started;
 static int bus_multi_cacheable;
 static uint32_t bus_multi_index;
 static uint32_t bus_multi_start_phys;
+/* Cacheable WB STM cold line-segment accumulator: segment service is
+ * settled once when the line changes or the STM ends/aborts. */
+static int bus_multi_seg_active;
+static int bus_multi_seg_allow_wbuf;
+static int bus_multi_seg_can_enqueue;
+static uint32_t bus_multi_seg_line;
+static uint32_t bus_multi_seg_words;
+static uint32_t bus_multi_seg_pa;
+static uint32_t bus_multi_seg_mva;
+static uint32_t bus_multi_seg_value;
+/* Non-cacheable STM write burst: deferred settlement so the non-linear
+ * 8/4/single-word cost charges only completed words on abort/mismatch. */
+static int bus_multi_stm_deferred;
+static uint32_t bus_multi_stm_count;
+static uint32_t bus_multi_stm_done;
+static int bus_multi_stm_settled;
 
 /* Platform RAM/ROM ranges (set by mem.c).  Empty = unconfigured (legacy). */
 #define BUS_MAX_RAM_RANGES 8u
@@ -211,7 +230,7 @@ static uint64_t bus_wbuf_enqueue(const bus_wbuf_entry_t *e, uint32_t cycles,
     bus_wbuf_count++;
     bus_biu_free_at = start + cycles;
     bus_wbuf_queued++;
-    if (e->kind == BUS_WB_KIND_STORE)
+    if (e->kind == BUS_WB_KIND_STORE || e->kind == BUS_WB_KIND_STM)
         bus_wbuf_stores++;
     else if (e->kind == BUS_WB_KIND_WRITEBACK)
         bus_wbuf_writebacks++;
@@ -223,6 +242,18 @@ static int bus_range_overlap(uint32_t a, uint32_t alen,
 {
     return (uint64_t)a < (uint64_t)b + blen &&
            (uint64_t)b < (uint64_t)a + alen;
+}
+
+/* Captured write-buffer store data is state-only; normalize to the access
+ * width so snapshot save/load enforce the same value domain as the CPU
+ * store path (P3 round17 audit). */
+static uint32_t bus_norm_store_value(uint32_t value, uint32_t width)
+{
+    if (width == 1u)
+        return value & 0xFFu;
+    if (width == 2u)
+        return value & 0xFFFFu;
+    return value;
 }
 
 static uint64_t bus_wbuf_conflict(uint32_t pa, uint32_t width, uint64_t now)
@@ -412,6 +443,18 @@ void fidelity_bus_reset(void)
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
     bus_multi_start_phys = 0;
+    bus_multi_seg_active = 0;
+    bus_multi_seg_allow_wbuf = 0;
+    bus_multi_seg_can_enqueue = 0;
+    bus_multi_seg_line = 0;
+    bus_multi_seg_words = 0;
+    bus_multi_seg_pa = 0;
+    bus_multi_seg_mva = 0;
+    bus_multi_seg_value = 0;
+    bus_multi_stm_deferred = 0;
+    bus_multi_stm_count = 0;
+    bus_multi_stm_done = 0;
+    bus_multi_stm_settled = 0;
     fidelity_bus_cache_invalidate();
     fidelity_bus_icache_invalidate();
 }
@@ -725,7 +768,102 @@ static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva, int use_va)
     return bus_default_attr;
 }
 
-FIDELITY_SYSVABI void fidelity_bus_burst_end(void)
+/* STM write burst decomposition (membench47 v1): an 8-word line/full batch
+ * costs bus_stm_line_cycles; otherwise one 4-word burst (if >=4 words)
+ * costs bus_stm_burst_cycles and remaining words are scalar miss slots
+ * (bus_cache_write_miss_cycles each).  Cacheable WB misses apply this per
+ * 32 B line segment; uncached STM writes apply it to the register list and
+ * add bus_stm_setup_cycles once per instruction. */
+static uint64_t bus_stm_service_cycles(uint32_t words)
+{
+    uint64_t total = 0;
+    uint32_t miss = fb_fidelity.bus_cache_write_miss_cycles;
+    uint32_t burst = fb_fidelity.bus_stm_burst_cycles;
+    uint32_t line = fb_fidelity.bus_stm_line_cycles;
+    uint32_t rem = words;
+    while (rem >= 8u) {
+        total += line;
+        rem -= 8u;
+    }
+    if (rem >= 4u) {
+        total += burst;
+        rem -= 4u;
+    }
+    total += (uint64_t)rem * miss;
+    return total;
+}
+
+static uint32_t bus_clamp_cycles(uint64_t cycles)
+{
+    return cycles > 0x7fffffffULL ? 0x7fffffffu : (uint32_t)cycles;
+}
+
+static void bus_stm_seg_clear(void)
+{
+    bus_multi_seg_active = 0;
+    bus_multi_seg_allow_wbuf = 0;
+    bus_multi_seg_can_enqueue = 0;
+    bus_multi_seg_line = 0;
+    bus_multi_seg_words = 0;
+    bus_multi_seg_pa = 0;
+    bus_multi_seg_mva = 0;
+    bus_multi_seg_value = 0;
+}
+
+/* Settle a completed cacheable WB STM cold line segment (words accumulated
+ * in one 32 B line) into the shared write buffer or synchronous bus path. */
+static void bus_stm_seg_flush(void)
+{
+    if (!bus_multi_seg_active || !bus_multi_seg_words) {
+        bus_stm_seg_clear();
+        return;
+    }
+    uint32_t words = bus_multi_seg_words;
+    uint32_t cost = bus_clamp_cycles(bus_stm_service_cycles(words));
+    int wbuf_on = bus_wbuf_depth() != 0;
+    if (wbuf_on && bus_multi_seg_allow_wbuf &&
+        bus_multi_seg_can_enqueue) {
+        bus_wbuf_entry_t e;
+        memset(&e, 0, sizeof(e));
+        e.pa = bus_multi_seg_pa;
+        e.mva = bus_multi_seg_mva;
+        e.width = words * 4u;
+        e.value = bus_multi_seg_value;
+        e.kind = BUS_WB_KIND_STM;
+        uint64_t now = bus_now();
+        (void)bus_wbuf_enqueue(&e, cost, now);
+    } else if (wbuf_on) {
+        uint64_t now = bus_now();
+        (void)bus_external_sync(cost, now);
+    } else if (cost) {
+        bus_add_cycles(cost);
+    }
+    bus_stm_seg_clear();
+}
+
+/* Settle completed words of a non-cacheable STM write burst.  Called at the
+ * last word or from end/abort/mismatch; completed prefix cost is charged so
+ * an exception mid-STM never charges unexecuted registers. */
+static void bus_stm_deferred_settle(void)
+{
+    if (!bus_multi_stm_deferred || bus_multi_stm_settled ||
+        !bus_multi_stm_done)
+        return;
+    uint64_t cyc64 = (uint64_t)fb_fidelity.bus_stm_setup_cycles +
+                     bus_stm_service_cycles(bus_multi_stm_done);
+    uint32_t cost = bus_clamp_cycles(cyc64);
+    if (bus_wbuf_depth() != 0) {
+        uint64_t now = bus_now();
+        (void)bus_external_sync(cost, now);
+    } else if (cost) {
+        bus_add_cycles(cost);
+    }
+    bus_burst_cycles_total += cost;
+    bus_uncached_write_cycles_total += cost;
+    bus_multi_stm_settled = 1;
+}
+
+static void bus_multi_clear_context(void)
 {
     bus_multi_remaining = 0;
     bus_multi_next_mva = 0;
@@ -737,6 +875,17 @@ FIDELITY_SYSVABI void fidelity_bus_burst_end(void)
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
     bus_multi_start_phys = 0;
+    bus_multi_stm_deferred = 0;
+    bus_multi_stm_count = 0;
+    bus_multi_stm_done = 0;
+    bus_multi_stm_settled = 0;
+}
+
+FIDELITY_SYSVABI void fidelity_bus_burst_end(void)
+{
+    bus_stm_seg_flush();
+    bus_stm_deferred_settle();
+    bus_multi_clear_context();
 }
 
 FIDELITY_SYSVABI void fidelity_bus_burst_abort(void)
@@ -788,17 +937,39 @@ FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
             bus_multi_remaining = count;
             bus_multi_next_mva = mva;
             bus_multi_write = write;
+            bus_stm_seg_clear();
+            bus_multi_stm_deferred = 0;
         }
         return;
     }
-    if (!min_words || count < min_words)
+    if (!min_words)
         return;
+    if (write) {
+        /* Non-cacheable STM write burst: real membench45/46/47 also measured
+         * STM2/3, so any multi-register STM (count >= 2) uses the write
+         * decomposition; an artificial count1 hook still follows min_words. */
+        if (count < 2u && count < min_words)
+            return;
+    } else if (count < min_words) {
+        return;
+    }
     /* Bufferable STM with an active write buffer keeps per-word entries so
-     * store data/FIFO ordering semantics stay intact (real hardware STM
-     * write-buffer decomposition is UNVERIFIED). */
+     * store data/FIFO ordering semantics stay intact. */
     if (write && mem_bufferable && mmu_on && (arm.control & 8) &&
         bus_wbuf_depth() != 0)
         return;
+    if (write) {
+        bus_multi_stm_deferred = 1;
+        bus_multi_stm_count = count;
+        bus_multi_stm_done = 0;
+        bus_multi_stm_settled = 0;
+        bus_multi_started = 0;
+        bus_multi_remaining = count;
+        bus_multi_next_mva = mva;
+        bus_multi_write = 1;
+        bus_multi_cacheable = 0;
+        return;
+    }
     uint32_t setup = fb_fidelity.bus_burst_setup_cycles;
     uint32_t word = fb_fidelity.bus_burst_word_cycles;
     uint64_t cyc64 = (uint64_t)setup + (uint64_t)word * count;
@@ -886,6 +1057,34 @@ int fidelity_bus_icache_access_range(uint32_t mva_start, uint32_t mva_end)
     return all_hit;
 }
 
+static void bus_stm_cache_word(int hit, uint32_t phys, uint32_t mva,
+                               uint32_t value, int allow_wbuf,
+                               int can_enqueue, int last)
+{
+    uint32_t line_words = bus_line_words();
+    uint32_t line_bytes = line_words * 4u;
+    uint32_t line = line_bytes ? (mva & ~(line_bytes - 1u)) : mva;
+    if (bus_multi_seg_active && bus_multi_seg_line != line)
+        bus_stm_seg_flush();
+    if (!hit) {
+        if (!bus_multi_seg_active) {
+            bus_multi_seg_active = 1;
+            bus_multi_seg_allow_wbuf = allow_wbuf;
+            bus_multi_seg_can_enqueue = can_enqueue;
+            bus_multi_seg_line = line;
+            bus_multi_seg_words = 0;
+            bus_multi_seg_pa = phys;
+            bus_multi_seg_mva = mva;
+            bus_multi_seg_value = value;
+        }
+        bus_multi_seg_words++;
+    } else if (bus_multi_seg_active) {
+        bus_stm_seg_flush();
+    }
+    if (last)
+        bus_stm_seg_flush();
+}
+
 static void bus_access_impl(uint32_t phys, uint32_t mva,
                             uint32_t width, int write, int use_va,
                             int allow_wbuf, uint32_t store_value)
@@ -893,6 +1092,8 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
     if (!fb_fidelity.bus_model)
         return;
     uint32_t multi_write_beat = 0;
+    int stm_word_active = 0;
+    int stm_word_last = 0;
     if (bus_multi_remaining) {
         int match = (width == 4u) && write == bus_multi_write &&
                     mva == bus_multi_next_mva;
@@ -922,17 +1123,29 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                     if (beat)
                         bus_add_cycles(beat);
                 } else {
-                    /* Cached store hit beats are charged in the write-hit
-                     * branch only.  Cacheable WB write misses are
-                     * no-write-allocate (no linefill, no hit beat) and are
-                     * sent through the write buffer / external write path. */
+                    /* Cacheable STM write: per-extra-register beats are
+                     * charged on both hits and WB no-write-allocate misses;
+                     * WB cold line segments are settled in the cache path. */
+                    stm_word_active = 1;
+                    stm_word_last = (bus_multi_remaining == 0);
                     if (idx > 0)
                         multi_write_beat =
                             fb_fidelity.bus_cache_ldm_beat_cycles;
-                    if (!bus_multi_remaining)
-                        fidelity_bus_burst_end();
                 }
-                /* Fall through to the normal per-word cacheable path. */
+                /* Fall through to the normal cacheable path. */
+            } else if (write && bus_multi_stm_deferred) {
+                int first = !bus_multi_started;
+                bus_multi_started = 1;
+                bus_multi_stm_done++;
+                if (first)
+                    bus_burst_txns++;
+                bus_burst_words++;
+                bus_uncached_writes++;
+                if (stm_word_last || !bus_multi_remaining) {
+                    bus_stm_deferred_settle();
+                    fidelity_bus_burst_end();
+                }
+                return;
             } else {
                 int first = !bus_multi_started;
                 uint64_t want = (first ? (uint64_t)bus_multi_setup_cycles : 0) +
@@ -966,8 +1179,8 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
             }
         } else {
             /* Unexpected access order/width/address/physical alias: stop
-             * suppressing.  Words already accessed keep their charged beats;
-             * this access and any remaining words use per-word model. */
+             * suppressing.  Completed prefix/segment words are settled by
+             * burst_end; this access and remaining words use per-word model. */
             fidelity_bus_burst_end();
         }
     }
@@ -1004,7 +1217,7 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                 e.pa = phys;
                 e.mva = mva;
                 e.width = width ? width : 4u;
-                e.value = store_value;
+                e.value = bus_norm_store_value(store_value, e.width);
                 e.kind = BUS_WB_KIND_STORE;
                 (void)bus_wbuf_enqueue(&e, cycles, now);
             } else if (wbuf_on) {
@@ -1053,12 +1266,21 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                 bus_age[way][idx] = bus_clock;
                 if (fb_fidelity.bus_cache_hit_cycles)
                     bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
+                if (stm_word_active && stm_word_last)
+                    fidelity_bus_burst_end();
                 return;
             }
         }
         bus_misses++; /* write-through no-write-allocate */
+        if (stm_word_active && stm_word_last)
+            fidelity_bus_burst_end();
         return;
     }
+
+    /* WB cacheable STM: per-extra-register beat applies on hits and
+     * no-write-allocate misses alike (membench47 warmline mixed data). */
+    if (write && stm_word_active && multi_write_beat)
+        bus_add_cycles(multi_write_beat);
 
     for (way = 0; way < ways; way++) {
         if (bus_valid[way][idx] && bus_tag[way][idx] == tag) {
@@ -1068,9 +1290,14 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                 bus_dirty[way][idx] = 1;
                 bus_cacheable_writes++;
                 /* Cached scalar store hits add only the legacy base cost;
-                 * warm multi-register STM hits add (count-1) beats. */
-                bus_add_cycles(fb_fidelity.bus_cache_hit_cycles +
-                               multi_write_beat);
+                 * multi-register STM beats were already charged above. */
+                bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
+                if (stm_word_active) {
+                    bus_stm_cache_word(1, phys, mva, store_value, allow_wbuf,
+                                       wbuf_can_enqueue, stm_word_last);
+                    if (stm_word_last)
+                        fidelity_bus_burst_end();
+                }
             } else {
                 bus_cacheable_reads++;
                 bus_add_cycles(bus_read_hit_cycles(width));
@@ -1093,6 +1320,13 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
     if (write) {
         bus_misses++;
         bus_cacheable_writes++;
+        if (stm_word_active) {
+            bus_stm_cache_word(0, phys, mva, store_value, allow_wbuf,
+                               wbuf_can_enqueue, stm_word_last);
+            if (stm_word_last)
+                fidelity_bus_burst_end();
+            return;
+        }
         uint32_t miss_cycles = fb_fidelity.bus_cache_write_miss_cycles;
         if (wbuf_on && allow_wbuf && wbuf_can_enqueue) {
             bus_wbuf_entry_t e;
@@ -1100,7 +1334,7 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
             e.pa = phys;
             e.mva = mva;
             e.width = width ? width : 4u;
-            e.value = store_value;
+            e.value = bus_norm_store_value(store_value, e.width);
             e.kind = BUS_WB_KIND_STORE;
             (void)bus_wbuf_enqueue(&e, miss_cycles, now);
         } else if (wbuf_on) {
@@ -1163,7 +1397,7 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 /* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
  * (host endianness, like the rest of Firebird's snapshot structs). */
 #define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
-#define BUS_PERSIST_VER   7u
+#define BUS_PERSIST_VER   8u
 
 typedef struct bus_persist {
     uint32_t magic;
@@ -1341,6 +1575,9 @@ static int bus_cfg_valid(const fidelity_config_t *c)
         c->bus_burst_word_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->bus_cache_write_miss_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_stm_burst_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_stm_line_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_stm_setup_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
         return 0;
@@ -1377,12 +1614,26 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     for (uint32_t i = 0; i < p->wbuf_count; i++) {
         const bus_wbuf_entry_t *e = &p->wbuf[i];
         if (e->kind != BUS_WB_KIND_STORE &&
-            e->kind != BUS_WB_KIND_WRITEBACK) {
+            e->kind != BUS_WB_KIND_WRITEBACK &&
+            e->kind != BUS_WB_KIND_STM) {
             free(p);
             return 0;
         }
         if (e->kind == BUS_WB_KIND_STORE) {
             if (e->width != 1u && e->width != 2u && e->width != 4u) {
+                free(p);
+                return 0;
+            }
+            /* Snapshot store data is state only, but reject widths whose
+             * value cannot be represented (Round16 P3). */
+            if ((e->width == 1u && e->value > 0xFFu) ||
+                (e->width == 2u && e->value > 0xFFFFu)) {
+                free(p);
+                return 0;
+            }
+        } else if (e->kind == BUS_WB_KIND_STM) {
+            if (e->width < 4u || e->width > cfg_line_bytes ||
+                (e->width & 3u)) {
                 free(p);
                 return 0;
             }
@@ -1447,6 +1698,18 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
     bus_multi_start_phys = 0;
+    bus_multi_seg_active = 0;
+    bus_multi_seg_allow_wbuf = 0;
+    bus_multi_seg_can_enqueue = 0;
+    bus_multi_seg_line = 0;
+    bus_multi_seg_words = 0;
+    bus_multi_seg_pa = 0;
+    bus_multi_seg_mva = 0;
+    bus_multi_seg_value = 0;
+    bus_multi_stm_deferred = 0;
+    bus_multi_stm_count = 0;
+    bus_multi_stm_done = 0;
+    bus_multi_stm_settled = 0;
     /* Rebase external-bus deadlines onto the post-restore scheduler baseline
      * (emu_loop restarts local scheduler time at zero). */
     bus_clock_cycles = 0;
@@ -1499,6 +1762,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu "
              "burst_min=%u burst_setup=%u burst_word=%u burst_txns=%llu burst_words=%llu burst_cyc=%llu "
              "hit_word=%u hit_half=%u hit_byte=%u ldm_beat=%u cmiss=%u "
+             "stm_burst=%u stm_line=%u stm_setup=%u "
              "pipe_model=%u pipe_branch=%u pipe_load=%u",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
@@ -1545,6 +1809,9 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              fb_fidelity.bus_cache_hit_byte_cycles,
              fb_fidelity.bus_cache_ldm_beat_cycles,
              fb_fidelity.bus_cache_write_miss_cycles,
+             fb_fidelity.bus_stm_burst_cycles,
+             fb_fidelity.bus_stm_line_cycles,
+             fb_fidelity.bus_stm_setup_cycles,
              fb_fidelity.cpu_pipeline_model,
              fb_fidelity.cpu_taken_branch_cycles,
              fb_fidelity.cpu_load_use_cycles);

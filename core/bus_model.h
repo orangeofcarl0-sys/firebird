@@ -46,13 +46,14 @@ void fidelity_bus_cache_clean_invalidate_line(uint32_t mva);
 uint32_t fidelity_bus_cache_test_clean(int invalidate);
 /* Multi-register LDM/STM burst context.  Call begin() before the first
  * register transfer and end() after the last; count_and_write packs
- * count (low 31 bits, 1..16) and write flag (bit 31).  Only non-cacheable
- * memory with uniform attributes in one 4 KiB page is coalesced into one
- * burst transaction according to the bus_burst_* config; cacheable or
- * mixed-attribute accesses keep the per-word model.  Burst cycles/stats are
- * settled as each word actually executes (setup on first word), so an
- * exception abort only charges completed beats; abort()/end() clear leftover
- * context safely from exception unwinding. */
+ * count (low 31 bits, 1..16) and write flag (bit 31).  Non-cacheable LDM
+ * reads and uncached STM writes with uniform attributes in one 4 KiB page
+ * use burst context; bufferable STM with an active write buffer keeps
+ * per-word entries.  Uncached STM writes use the bus_stm_* decomposition
+ * (line8/4-word burst + scalar miss slots + setup) settled for completed
+ * words at end/abort; cacheable WB STM misses split into 32 B line segment
+ * burst transactions (BUS_WB_KIND_STM) settled at the line transition or
+ * instruction end/abort.  abort()/end() flush/settle completed words only. */
 void FIDELITY_SYSVABI fidelity_bus_burst_begin(uint32_t mva,
                                                 uint32_t count_and_write);
 void FIDELITY_SYSVABI fidelity_bus_burst_end(void);
@@ -75,9 +76,10 @@ void fidelity_bus_access_sync_mva(uint32_t phys, uint32_t mva,
                                   uint32_t width, int write);
 
 /* ARM926EJ-S write buffer / BIU timing-state model.
- * FIFO of buffered write transactions (uncached C=0,B=1 stores, cacheable
- * WB no-write-allocate write misses, and dirty write-back evictions)
- * drained against the monotonic virtual CPU cycle timeline from
+ * FIFO of buffered write transactions (uncached C=0,B=1 stores, scalar
+ * cacheable WB no-write-allocate write misses, cacheable WB STM line-segment
+ * burst entries (kind 3, width=4*L, value=first word), and dirty write-back
+ * evictions) drained against the monotonic virtual CPU cycle timeline from
  * schedule.c.  Timing/state only: backing guest memory stays coherent (no
  * deferred DMA visibility yet).  Default depth 4 from real membench46 v4;
  * depth 0 keeps legacy synchronous timing.  `_drain` models MCR c7,c10,4. */

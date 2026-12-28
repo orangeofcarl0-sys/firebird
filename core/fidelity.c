@@ -94,7 +94,8 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
      * real vs 164 pred); same-value load+store gives uncached write 11
      * (248.9 real vs 252 pred).  Cached store write hits use only base
      * plus STM beats; cold cached write misses are no-write-allocate and use
-     * bus_cache_write_miss_cycles via the write buffer (membench46 v1-v4). */
+     * bus_cache_write_miss_cycles / STM line-segment burst decomposition
+     * via the write buffer (membench46 v1-v4, membench47 v1). */
     cfg->bus_line_fill_cycles = 18;
     cfg->bus_line_writeback_cycles = 29;
     cfg->bus_uncached_read_cycles = 17;
@@ -118,6 +119,9 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_cache_hit_byte_cycles = 1;
     cfg->bus_cache_ldm_beat_cycles = 1;
     cfg->bus_cache_write_miss_cycles = 6;
+    cfg->bus_stm_burst_cycles = 12;
+    cfg->bus_stm_line_cycles = 21;
+    cfg->bus_stm_setup_cycles = 5;
     cfg->cpu_pipeline_model = 1;
     cfg->cpu_taken_branch_cycles = 2;
     cfg->cpu_load_use_cycles = 1;
@@ -323,6 +327,15 @@ void fidelity_init(void)
     fb_fidelity.bus_cache_write_miss_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_CACHE_WRITE_MISS_CYCLES",
         fb_fidelity.bus_cache_write_miss_cycles);
+    fb_fidelity.bus_stm_burst_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_STM_BURST_CYCLES",
+        fb_fidelity.bus_stm_burst_cycles);
+    fb_fidelity.bus_stm_line_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_STM_LINE_CYCLES",
+        fb_fidelity.bus_stm_line_cycles);
+    fb_fidelity.bus_stm_setup_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_STM_SETUP_CYCLES",
+        fb_fidelity.bus_stm_setup_cycles);
     fb_fidelity.cpu_pipeline_model = fidelity_env_u32(
         "FB_FIDELITY_CPU_PIPELINE_MODEL",
         fb_fidelity.cpu_pipeline_model);
@@ -356,6 +369,12 @@ void fidelity_init(void)
         fb_fidelity.bus_cache_ldm_beat_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.bus_cache_write_miss_cycles > FIDELITY_MAX_CYCLE_COST)
         fb_fidelity.bus_cache_write_miss_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_stm_burst_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_stm_burst_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_stm_line_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_stm_line_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_stm_setup_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_stm_setup_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST)
         fb_fidelity.cpu_taken_branch_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
@@ -410,6 +429,9 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_cache_hit_byte_cycles != b->bus_cache_hit_byte_cycles ||
            a->bus_cache_ldm_beat_cycles != b->bus_cache_ldm_beat_cycles ||
            a->bus_cache_write_miss_cycles != b->bus_cache_write_miss_cycles ||
+           a->bus_stm_burst_cycles != b->bus_stm_burst_cycles ||
+           a->bus_stm_line_cycles != b->bus_stm_line_cycles ||
+           a->bus_stm_setup_cycles != b->bus_stm_setup_cycles ||
            a->cpu_pipeline_model != b->cpu_pipeline_model ||
            a->cpu_taken_branch_cycles != b->cpu_taken_branch_cycles ||
            a->cpu_load_use_cycles != b->cpu_load_use_cycles;
