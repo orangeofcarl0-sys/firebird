@@ -122,6 +122,8 @@ uint32_t event_ticks_remaining(int index) {
 }
 
 void sched_set_clocks(int count, uint32_t *new_rates) {
+    if (!new_rates || count <= 0 || !new_rates[CLOCK_CPU])
+        return; /* reject invalid zero CPU rate rather than divide by zero */
     uint32_t cputick = sched_process_pending_events();
 
     uint32_t remaining[SCHED_NUM_ITEMS];

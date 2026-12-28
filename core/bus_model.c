@@ -967,7 +967,7 @@ int fidelity_bus_state_save(void *buf, size_t len)
             saved_biu = bus_biu_free_at <= saved_now ? bus_biu_free_at
                                                      : saved_now;
         } else {
-            if (bus_biu_free_at < last_due ||
+            if (bus_biu_free_at != last_due ||
                 bus_biu_free_at - saved_now > BUS_WBUF_DUE_MAX)
                 return 0;
             saved_biu = bus_biu_free_at;
@@ -1106,7 +1106,7 @@ int fidelity_bus_state_load(const void *buf, size_t len)
             free(p);
             return 0;
         }
-    } else if (p->biu_free_at < prev_due ||
+    } else if (p->biu_free_at != prev_due ||
                p->biu_free_at - p->saved_now > BUS_WBUF_DUE_MAX) {
         free(p);
         return 0;
