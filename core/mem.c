@@ -231,11 +231,10 @@ SYSVABI void write_action(void *ptr, uint32_t value, uint32_t width, uint32_t mv
         value &= 0xFFu;
     else if (width == 2)
         value &= 0xFFFFu;
-    (void)value;
     uint32_t addr = phys_mem_addr(ptr);
     uint32_t *flags = &RAM_FLAGS((size_t)ptr & ~3);
     if (fb_fidelity.bus_model)
-        fidelity_bus_access_mva(addr, mva, width, 1);
+        fidelity_bus_store_mva(addr, mva, width, value);
     if (*flags & RF_WRITE_BREAKPOINT) {
         if (!fb_fidelity.bus_model) {
             if (!gdb_connected)

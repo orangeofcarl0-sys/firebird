@@ -177,6 +177,9 @@ void do_cp15_mcr(uint32_t insn)
                 ;
             break;
         case 0x07008A: /* MCR p15, 0, <Rd>, c7, c10, 4: Drain write buffer */
+            /* Wait until all buffered writes have completed on the external
+             * interface; does not clean or invalidate the D-cache. */
+            fidelity_bus_write_buffer_drain();
             break;
         case 0x0F0000: /* MCR p15, 0, <Rd>, c15, c0, 0: Debug Override Register */
             #ifdef SUPPORT_LINUX

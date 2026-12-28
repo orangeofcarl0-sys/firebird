@@ -116,7 +116,7 @@ void FASTCALL write_byte(uint32_t addr, uint32_t value)
             entry &= ~AC_FLAGS;
             entry += addr;
             if (fb_fidelity.bus_model)
-                fidelity_bus_access_mva(entry, addr, 1, 1);
+                fidelity_bus_access_sync_mva(entry, addr, 1, 1);
             return mmio_write_byte(entry, value);
         }
     }
@@ -146,7 +146,7 @@ void FASTCALL write_half(uint32_t addr, uint32_t value)
             entry &= ~AC_FLAGS;
             entry += addr;
             if (fb_fidelity.bus_model)
-                fidelity_bus_access_mva(entry, addr, 2, 1);
+                fidelity_bus_access_sync_mva(entry, addr, 2, 1);
             return mmio_write_half(entry, value);
         }
     }
@@ -175,7 +175,7 @@ void FASTCALL write_word(uint32_t addr, uint32_t value)
             entry &= ~AC_FLAGS;
             entry += addr;
             if (fb_fidelity.bus_model)
-                fidelity_bus_access_mva(entry, addr, 4, 1);
+                fidelity_bus_access_sync_mva(entry, addr, 4, 1);
             return mmio_write_word(entry, value);
         }
     }

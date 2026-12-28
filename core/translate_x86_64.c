@@ -42,6 +42,16 @@ static inline void emit_byte(uint8_t b)    { *out++ = b; }
 static inline void emit_word(uint16_t w)   { *(uint16_t *)out = w; out += 2; }
 static inline void emit_dword(uint32_t dw) { *(uint32_t *)out = dw; out += 4; }
 
+/* One virtual CPU cycle per translated ARM instruction.  %r15 is loaded
+ * with &cycle_count_delta in translation_enter (callee-saved across all
+ * helper calls); `incl (%r15)` keeps cycle timing exact inside basic blocks
+ * so bus hooks never observe a precharged block-end timestamp. */
+static inline void emit_inc_cycle_count(void) {
+    emit_byte(0x41); /* REX.B */
+    emit_byte(0xFF); /* INC r/m32, /0 */
+    emit_byte(0x07); /* modrm: (%r15) */
+}
+
 /* The GOT is meant to reside in a fixed location in the JIT memory area,
  * reachable with a relative load. It actually contains absolute addresses. */
 // Enough to contain all absolute (outside of JIT) jump target addresses
@@ -372,6 +382,7 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
             //printf("stopping translation - at breakpoint %x (%x)\n", pc);
             goto branch_conditional;
         }
+        emit_inc_cycle_count();
         uint32_t insn = *insnp;
 
         /* Condition code */
@@ -1095,7 +1106,9 @@ void translate_fix_pc() {
     for(unsigned int i = 0; ret_eip > translation_table[index].jump_table[i] && i < translation_insts; ++i)
         arm.reg[15] += 4;
 
-    cycle_count_delta -= ((uintptr_t)translation_table[index].end_ptr - (uintptr_t)insnp) >> 2;
+    /* Per-instruction increments in generated code already accounted for
+     * every instruction executed up to (and including) the fault; there is
+     * no precharged block cycle window to refund. */
     in_translation_rsp = NULL;
 
     assert(!(arm.cpsr_low28 & 0x20));

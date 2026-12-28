@@ -3,6 +3,9 @@
 #ifndef _H_SCHEDULE
 #define _H_SCHEDULE
 
+#include <stdbool.h>
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,6 +56,9 @@ void event_clear(int index);
 void event_set(int index, int ticks);
 uint32_t event_ticks_remaining(int index);
 void sched_set_clocks(int count, uint32_t *new_rates);
+/* Monotonic virtual CPU cycles since reset/restore (scheduler time base).
+ * Used by simulation-level bus models (e.g. write buffer drain deadlines). */
+uint64_t sched_cpu_time_now(void);
 
 #ifdef __cplusplus
 }

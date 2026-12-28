@@ -30,9 +30,12 @@ translation_enter: .global translation_enter
     push    %rbx
     push    %rsi
     push    %rdi
+    push    %r14
+    push    %r15
     mov     %rsp, in_translation_rsp(%rip)
 
     lea     arm(%rip), %rbx
+    lea     cycle_count_delta(%rip), %r15
     mov     ARM_PC(%rbx), %eax
     jmp     translation_next
 
@@ -71,13 +74,9 @@ addr_ok:
     lea     translation_table(%rip), %r8
     add     %r8, %rdx
 
-    // Add one cycle for each instruction from this point to the end
-    mov     TRANS_END_PTR(%rdx), %rcx
-    sub     %rax, %rcx
-    shr     $2, %rcx
-    lea     cycle_count_delta(%rip), %r8
-    add     %ecx, (%r8)
-
+    // Cycle accounting is per instruction in generated code (%r15 holds
+    // &cycle_count_delta), so bus hooks inside a block observe the actual
+    // instruction time and fault refunds do not rewind precharged cycles.
     mov     %rax, %rcx
     sub     TRANS_START_PTR(%rdx), %rcx
     mov     TRANS_JUMP_TABLE(%rdx), %rdx
@@ -89,6 +88,8 @@ addr_ok:
 return:
     lea     in_translation_rsp(%rip), %r8
     movq    $0, (%r8)
+    pop     %r15
+    pop     %r14
     pop     %rdi
     pop     %rsi
     pop     %rbx

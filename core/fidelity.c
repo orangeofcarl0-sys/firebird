@@ -91,6 +91,9 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_icache_line_words = 8;
     cfg->bus_icache_sets = 128;
     cfg->bus_icache_ways = 4;
+    /* Write buffer model defaults off (0) so round6 synchronous timing
+     * baseline is unchanged unless explicitly enabled. */
+    cfg->bus_write_buffer_depth = 0;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -268,6 +271,8 @@ void fidelity_init(void)
         "FB_FIDELITY_BUS_ICACHE_SETS", fb_fidelity.bus_icache_sets);
     fb_fidelity.bus_icache_ways = fidelity_env_u32(
         "FB_FIDELITY_BUS_ICACHE_WAYS", fb_fidelity.bus_icache_ways);
+    fb_fidelity.bus_write_buffer_depth = fidelity_env_u32(
+        "FB_FIDELITY_BUS_WBUF_DEPTH", fb_fidelity.bus_write_buffer_depth);
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
     if (trace_path && *trace_path)
@@ -302,7 +307,8 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_uncached_write_cycles != b->bus_uncached_write_cycles ||
            a->bus_icache_line_words != b->bus_icache_line_words ||
            a->bus_icache_sets != b->bus_icache_sets ||
-           a->bus_icache_ways != b->bus_icache_ways;
+           a->bus_icache_ways != b->bus_icache_ways ||
+           a->bus_write_buffer_depth != b->bus_write_buffer_depth;
 }
 
 void fidelity_reload(void)

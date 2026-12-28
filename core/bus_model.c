@@ -50,6 +50,236 @@ static uint64_t bus_fill_cycles_total, bus_writeback_cycles_total,
 static uint64_t ibus_hits, ibus_misses, ibus_line_fills;
 static uint64_t ibus_fill_cycles_total;
 
+/* Per-line physical base address captured at cache fill, used as the target
+ * of dirty write-back transactions and PA-based read hazards. */
+static uint32_t bus_line_pa[BUS_MAX_WAYS][BUS_MAX_SETS];
+
+/* ARM926EJ-S write buffer FIFO + single external BIU timeline.
+ * State/timing-only: backing memory is coherent, so entries record address,
+ * width, kind and external-bus completion deadline (virtual CPU cycles). */
+#define BUS_WB_KIND_STORE     1u
+#define BUS_WB_KIND_WRITEBACK 2u
+/* Maximum remaining external-bus deadline horizon accepted in persisted
+ * state (must stay within the signed cycle_count_delta stall range). */
+#define BUS_WBUF_DUE_MAX      0x7FFFFFFFULL
+typedef struct bus_wbuf_entry {
+    uint32_t pa;
+    uint32_t mva;
+    uint32_t width;    /* bytes: 1/2/4 for stores, line bytes for writeback */
+    uint32_t value;    /* store data (state only; memory stays coherent) */
+    uint8_t  kind;
+    uint8_t  pad[3];
+    uint64_t due;      /* absolute virtual CPU cycle completion deadline */
+} bus_wbuf_entry_t;
+
+static bus_wbuf_entry_t bus_wbuf_q[FIDELITY_BUS_WBUF_MAX];
+static uint32_t bus_wbuf_count;
+static uint64_t bus_biu_free_at;
+static uint64_t bus_clock_cycles;
+static uint64_t bus_wbuf_queued, bus_wbuf_stores, bus_wbuf_writebacks;
+static uint64_t bus_wbuf_completed, bus_wbuf_full_stalls;
+static uint64_t bus_wbuf_read_conflicts, bus_wbuf_drain_ops;
+static uint64_t bus_wbuf_wait_cycles;
+
+extern uint64_t sched_cpu_time_now(void);
+#if defined(__GNUC__)
+/* Standalone white-box builds link bus_model.c without schedule.c; the
+ * emulator's schedule.c provides the strong symbol. */
+__attribute__((weak)) uint64_t sched_cpu_time_now(void) { return 0; }
+#endif
+
+static void bus_add_cycles(uint64_t cycles);
+
+static uint32_t bus_wbuf_depth(void)
+{
+    uint32_t d = fb_fidelity.bus_write_buffer_depth;
+    if (!fb_fidelity.bus_model || !d || d > FIDELITY_BUS_WBUF_MAX)
+        return 0;
+    return d;
+}
+
+static uint64_t bus_now(void)
+{
+    uint64_t raw = sched_cpu_time_now();
+    if (raw > bus_clock_cycles)
+        bus_clock_cycles = raw;
+    return bus_clock_cycles;
+}
+
+static uint64_t bus_scale_cycles(uint64_t t, uint32_t old_rate,
+                                 uint32_t new_rate)
+{
+    if (!t || !old_rate || !new_rate || old_rate == new_rate)
+        return t;
+    return (t / old_rate) * new_rate +
+           ((t % old_rate) * (uint64_t)new_rate + old_rate / 2u) / old_rate;
+}
+
+static void bus_wbuf_pop(void)
+{
+    if (!bus_wbuf_count)
+        return;
+    if (bus_wbuf_count > 1)
+        memmove(&bus_wbuf_q[0], &bus_wbuf_q[1],
+                (bus_wbuf_count - 1) * sizeof(bus_wbuf_q[0]));
+    bus_wbuf_count--;
+    memset(&bus_wbuf_q[bus_wbuf_count], 0, sizeof(bus_wbuf_q[0]));
+    bus_wbuf_completed++;
+}
+
+static void bus_wbuf_advance(uint64_t now)
+{
+    if (!bus_wbuf_depth())
+        return;
+    while (bus_wbuf_count && bus_wbuf_q[0].due <= now)
+        bus_wbuf_pop();
+}
+
+static uint64_t bus_wbuf_enqueue(const bus_wbuf_entry_t *e, uint32_t cycles,
+                                 uint64_t now)
+{
+    uint32_t depth = bus_wbuf_depth();
+    if (!depth)
+        return now;
+    bus_wbuf_advance(now);
+    while (bus_wbuf_count >= depth) {
+        uint64_t hdue = bus_wbuf_q[0].due;
+        uint64_t wait = hdue > now ? hdue - now : 0;
+        if (!wait) {
+            /* Defensive: stale due; force progress. */
+            bus_wbuf_pop();
+            break;
+        }
+        bus_add_cycles(wait);
+        bus_wbuf_wait_cycles += wait;
+        bus_wbuf_full_stalls++;
+        now += wait;
+        bus_wbuf_advance(now);
+    }
+    uint64_t start = bus_biu_free_at > now ? bus_biu_free_at : now;
+    bus_wbuf_q[bus_wbuf_count] = *e;
+    bus_wbuf_q[bus_wbuf_count].due = start + cycles;
+    bus_wbuf_count++;
+    bus_biu_free_at = start + cycles;
+    bus_wbuf_queued++;
+    if (e->kind == BUS_WB_KIND_STORE)
+        bus_wbuf_stores++;
+    else if (e->kind == BUS_WB_KIND_WRITEBACK)
+        bus_wbuf_writebacks++;
+    return now;
+}
+
+static int bus_range_overlap(uint32_t a, uint32_t alen,
+                             uint32_t b, uint32_t blen)
+{
+    return (uint64_t)a < (uint64_t)b + blen &&
+           (uint64_t)b < (uint64_t)a + alen;
+}
+
+static uint64_t bus_wbuf_conflict(uint32_t pa, uint32_t width, uint64_t now)
+{
+    if (!bus_wbuf_depth())
+        return now;
+    bus_wbuf_advance(now);
+    int last = -1;
+    for (uint32_t i = 0; i < bus_wbuf_count; i++) {
+        if (bus_range_overlap(pa, width, bus_wbuf_q[i].pa,
+                              bus_wbuf_q[i].width))
+            last = (int)i;
+    }
+    if (last < 0)
+        return now;
+    uint64_t due = bus_wbuf_q[last].due;
+    if (due > now) {
+        uint64_t wait = due - now;
+        bus_add_cycles(wait);
+        bus_wbuf_wait_cycles += wait;
+        now = due;
+    }
+    bus_wbuf_read_conflicts++;
+    bus_wbuf_advance(now);
+    return now;
+}
+
+/* Synchronous external-bus transaction (line fill, uncached read/write,
+ * write-through, MMIO).  With the write buffer enabled the shared BIU waits
+ * for earlier queued transactions, then occupies the bus for `cycles`. */
+static uint64_t bus_external_sync(uint32_t cycles, uint64_t now)
+{
+    if (!bus_wbuf_depth()) {
+        bus_add_cycles(cycles);
+        return now + cycles;
+    }
+    bus_wbuf_advance(now);
+    if (bus_biu_free_at > now) {
+        uint64_t wait = bus_biu_free_at - now;
+        bus_add_cycles(wait);
+        bus_wbuf_wait_cycles += wait;
+        now += wait;
+        bus_wbuf_advance(now);
+    }
+    bus_add_cycles(cycles);
+    now += cycles;
+    bus_biu_free_at = now;
+    return now;
+}
+
+void fidelity_bus_write_buffer_drain(void)
+{
+    if (!bus_wbuf_depth())
+        return;
+    uint64_t now = bus_now();
+    bus_wbuf_advance(now);
+    if (bus_wbuf_count) {
+        uint64_t target = bus_biu_free_at;
+        if (bus_wbuf_count && bus_wbuf_q[bus_wbuf_count - 1].due > target)
+            target = bus_wbuf_q[bus_wbuf_count - 1].due;
+        if (target > now) {
+            uint64_t wait = target - now;
+            bus_add_cycles(wait);
+            bus_wbuf_wait_cycles += wait;
+            now = target;
+        }
+        bus_wbuf_advance(now);
+        /* Defensive: if anything remains due to clock math, complete it. */
+        while (bus_wbuf_count)
+            bus_wbuf_pop();
+        if (bus_biu_free_at < now)
+            bus_biu_free_at = now;
+    }
+    bus_wbuf_drain_ops++;
+}
+
+uint32_t fidelity_bus_write_buffer_pending(void)
+{
+    if (!bus_wbuf_depth())
+        return 0;
+    uint64_t now = bus_now();
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < bus_wbuf_count; i++)
+        if (bus_wbuf_q[i].due > now)
+            n++;
+    return n;
+}
+
+void fidelity_bus_scheduler_sync(void)
+{
+    if (!bus_wbuf_depth())
+        return;
+    bus_wbuf_advance(bus_now());
+}
+
+void fidelity_bus_time_rescale(uint32_t old_rate, uint32_t new_rate)
+{
+    if (!old_rate || !new_rate || old_rate == new_rate)
+        return;
+    bus_clock_cycles = bus_scale_cycles(bus_clock_cycles, old_rate, new_rate);
+    bus_biu_free_at = bus_scale_cycles(bus_biu_free_at, old_rate, new_rate);
+    for (uint32_t i = 0; i < bus_wbuf_count; i++)
+        bus_wbuf_q[i].due = bus_scale_cycles(bus_wbuf_q[i].due,
+                                             old_rate, new_rate);
+}
+
 static uint32_t bus_line_words(void)
 {
     uint32_t w = fb_fidelity.bus_line_words;
@@ -113,6 +343,15 @@ void fidelity_bus_reset(void)
         bus_write_through_cycles_total =
         bus_uncached_read_cycles_total = bus_uncached_write_cycles_total = 0;
     ibus_hits = ibus_misses = ibus_line_fills = ibus_fill_cycles_total = 0;
+    memset(bus_line_pa, 0, sizeof(bus_line_pa));
+    memset(bus_wbuf_q, 0, sizeof(bus_wbuf_q));
+    bus_wbuf_count = 0;
+    bus_biu_free_at = 0;
+    bus_clock_cycles = 0;
+    bus_wbuf_queued = bus_wbuf_stores = bus_wbuf_writebacks = 0;
+    bus_wbuf_completed = bus_wbuf_full_stalls = 0;
+    bus_wbuf_read_conflicts = bus_wbuf_drain_ops = 0;
+    bus_wbuf_wait_cycles = 0;
     fidelity_bus_cache_invalidate();
     fidelity_bus_icache_invalidate();
 }
@@ -261,10 +500,25 @@ static int bus_find_line(uint32_t mva, uint32_t *p_way, uint32_t *p_idx, uint32_
 static void bus_writeback_line(uint32_t w, uint32_t idx)
 {
     uint32_t cycles = fb_fidelity.bus_line_writeback_cycles;
+    uint32_t line_bytes = bus_line_words() * 4u;
     bus_dirty_writebacks++;
     bus_writeback_cycles_total += cycles;
-    bus_add_cycles(cycles);
     bus_dirty[w][idx] = 0;
+    if (bus_wbuf_depth() && (arm.control & 1) && (arm.control & 8)) {
+        bus_wbuf_entry_t e;
+        memset(&e, 0, sizeof(e));
+        e.pa = bus_line_pa[w][idx];
+        e.mva = bus_tag[w][idx] * line_bytes;
+        e.width = line_bytes;
+        e.kind = BUS_WB_KIND_WRITEBACK;
+        uint64_t now = bus_now();
+        (void)bus_wbuf_enqueue(&e, cycles, now);
+    } else if (bus_wbuf_depth()) {
+        uint64_t now = bus_now();
+        (void)bus_external_sync(cycles, now);
+    } else {
+        bus_add_cycles(cycles);
+    }
 }
 
 void fidelity_bus_cache_invalidate_line(uint32_t mva)
@@ -370,6 +624,7 @@ static void bus_add_cycles(uint64_t cycles)
     if (cycles > 0x7fffffffULL)
         cycles = 0x7fffffffULL;
     cycle_count_delta += (int)cycles;
+    bus_clock_cycles += cycles;
 }
 
 static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva, int use_va)
@@ -435,7 +690,12 @@ static int bus_icache_access_line(uint32_t mva)
     ibus_age[lru_way][idx] = ibus_clock;
     uint32_t fill = fb_fidelity.bus_line_fill_cycles;
     ibus_fill_cycles_total += fill;
-    bus_add_cycles(fill);
+    if (bus_wbuf_depth()) {
+        uint64_t now = bus_now();
+        (void)bus_external_sync(fill, now);
+    } else {
+        bus_add_cycles(fill);
+    }
     return 0;
 }
 
@@ -465,20 +725,31 @@ int fidelity_bus_icache_access_range(uint32_t mva_start, uint32_t mva_end)
 }
 
 static void bus_access_impl(uint32_t phys, uint32_t mva,
-                            uint32_t width, int write, int use_va)
+                            uint32_t width, int write, int use_va,
+                            int allow_wbuf, uint32_t store_value)
 {
     if (!fb_fidelity.bus_model)
         return;
-    (void)width; /* single 32-bit AHB transaction; LDM/STM arrive per word */
     uint8_t attr = bus_lookup_attr(phys, mva, use_va);
-    int cacheable = (attr & BUS_MAP_CACHE) != 0;
-    int bufferable = (attr & BUS_MAP_BUF) != 0;
-    /* ARM926EJ-S: no translation when MMU off; D-cache only operates when
-     * both MMU (control.M) and D-cache enable (control.C) are set. */
-    if (!(arm.control & 1) || !(arm.control & 4)) {
-        cacheable = 0;
-        bufferable = 0;
-    }
+    int mem_cacheable = (attr & BUS_MAP_CACHE) != 0;
+    int mem_bufferable = (attr & BUS_MAP_BUF) != 0;
+    int mmu_on = (arm.control & 1) != 0;
+    /* ARM926EJ-S: no translation when MMU off.  D-cache enable C (bit2) gates
+     * cacheable accesses; write buffer enable W (bit3) gates whether
+     * bufferable writes may enter the write buffer.  W must NOT change a
+     * cacheable C=1,B=1 line's write-back policy: with W=0 a write-back
+     * cache still dirties the line and evictions wait synchronously. */
+    int cacheable = mmu_on && mem_cacheable && (arm.control & 4);
+    int wbuf_can_enqueue = bus_wbuf_depth() != 0 && mmu_on &&
+                           (arm.control & 8) && mem_bufferable;
+    int wbuf_on = bus_wbuf_depth() != 0;
+    uint64_t now = wbuf_on ? bus_now() : 0;
+
+    /* A load that overlaps an outstanding buffered write waits for that
+     * transaction in FIFO order (conservative ordering; forwarding is not
+     * assumed).  Backing memory stays coherent in this timing/state model. */
+    if (wbuf_on && !write)
+        now = bus_wbuf_conflict(phys, width ? width : 4u, now);
 
     if (!cacheable) {
         uint32_t cycles = write ? fb_fidelity.bus_uncached_write_cycles
@@ -486,11 +757,28 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
         if (write) {
             bus_uncached_writes++;
             bus_uncached_write_cycles_total += cycles;
+            if (wbuf_on && allow_wbuf && wbuf_can_enqueue) {
+                bus_wbuf_entry_t e;
+                memset(&e, 0, sizeof(e));
+                e.pa = phys;
+                e.mva = mva;
+                e.width = width ? width : 4u;
+                e.value = store_value;
+                e.kind = BUS_WB_KIND_STORE;
+                (void)bus_wbuf_enqueue(&e, cycles, now);
+            } else if (wbuf_on) {
+                (void)bus_external_sync(cycles, now);
+            } else {
+                bus_add_cycles(cycles);
+            }
         } else {
             bus_uncached_reads++;
             bus_uncached_read_cycles_total += cycles;
+            if (wbuf_on)
+                (void)bus_external_sync(cycles, now);
+            else
+                bus_add_cycles(cycles);
         }
-        bus_add_cycles(cycles);
         return;
     }
 
@@ -506,15 +794,18 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
     bus_clock++;
 
     /* ARMv5 C=1,B=0 is write-through (no dirty write-back); C=1,B=1 is
-     * write-back.  Unbuffered write-through stores hit the external bus
-     * every time; write-back updates the line and defers writeback to
-     * eviction/clean. */
-    if (write && !bufferable) {
+     * write-back.  Write-through stores always wait on the external bus;
+     * write-back stores update the line and defer writeback to eviction or
+     * an explicit clean operation (which enters the write buffer). */
+    if (write && !mem_bufferable) {
         bus_cacheable_writes++;
         bus_write_throughs++;
         uint32_t cycles = fb_fidelity.bus_uncached_write_cycles;
         bus_write_through_cycles_total += cycles;
-        bus_add_cycles(cycles);
+        if (wbuf_on)
+            (void)bus_external_sync(cycles, now);
+        else
+            bus_add_cycles(cycles);
         for (way = 0; way < ways; way++) {
             if (bus_valid[way][idx] && bus_tag[way][idx] == tag) {
                 bus_hits++;
@@ -550,37 +841,56 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
         }
     }
 
-    /* Miss: evict victim; write back if dirty. */
+    /* Miss: evict victim; write back if dirty (into write buffer when on). */
     if (bus_valid[lru_way][idx] && bus_dirty[lru_way][idx])
         bus_writeback_line(lru_way, idx);
     bus_misses++;
     bus_line_fills++;
     bus_valid[lru_way][idx] = 1;
     bus_tag[lru_way][idx] = tag;
+    bus_line_pa[lru_way][idx] = phys & ~(line_bytes - 1u);
     bus_dirty[lru_way][idx] = write ? 1 : 0;
     bus_age[lru_way][idx] = bus_clock;
     if (write) bus_cacheable_writes++; else bus_cacheable_reads++;
     uint32_t fill = fb_fidelity.bus_line_fill_cycles;
     bus_fill_cycles_total += fill;
-    bus_add_cycles(fill);
+    if (wbuf_on) {
+        now = bus_now();
+        (void)bus_external_sync(fill, now);
+    } else {
+        bus_add_cycles(fill);
+    }
 }
 
 void fidelity_bus_access_mva(uint32_t phys, uint32_t mva,
                              uint32_t width, int write)
 {
-    bus_access_impl(phys, mva, width, write, 1);
+    bus_access_impl(phys, mva, width, write, 1, 1, 0);
+}
+
+void fidelity_bus_store_mva(uint32_t phys, uint32_t mva,
+                            uint32_t width, uint32_t value)
+{
+    /* CPU store path: records normalized store data in buffered entries. */
+    bus_access_impl(phys, mva, width, 1, 1, 1, value);
+}
+
+void fidelity_bus_access_sync_mva(uint32_t phys, uint32_t mva,
+                                  uint32_t width, int write)
+{
+    bus_access_impl(phys, mva, width, write, 1, 0, 0);
 }
 
 void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 {
     /* Legacy wrapper: use the same numeric address as PA and MVA. */
-    bus_access_impl(phys, phys, width, write, 1);
+    bus_access_impl(phys, phys, width, write, 1, 1, 0);
 }
 
 /* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
  * (host endianness, like the rest of Firebird's snapshot structs). */
 #define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
-#define BUS_PERSIST_VER   2u
+#define BUS_PERSIST_VER   3u
 
 typedef struct bus_persist {
     uint32_t magic;
@@ -598,6 +908,15 @@ typedef struct bus_persist {
     uint64_t st_write_through_cycles_total;
     uint64_t st_uncached_read_cycles_total, st_uncached_write_cycles_total;
     uint64_t st_ihits, st_imisses, st_ifills, st_ifill_cycles_total;
+    uint64_t st_wbuf_queued, st_wbuf_stores, st_wbuf_writebacks;
+    uint64_t st_wbuf_completed, st_wbuf_full_stalls;
+    uint64_t st_wbuf_read_conflicts, st_wbuf_drain_ops;
+    uint64_t st_wbuf_wait_cycles;
+    uint64_t saved_now;
+    uint64_t biu_free_at;
+    uint32_t wbuf_count;
+    uint32_t line_pa[BUS_MAX_WAYS][BUS_MAX_SETS];
+    bus_wbuf_entry_t wbuf[FIDELITY_BUS_WBUF_MAX];
     uint8_t  phys_map[BUS_MAX_PAGES];
     uint8_t  va_map[BUS_MAX_PAGES];
     uint16_t va_sub[BUS_MAX_PAGES];
@@ -619,6 +938,41 @@ int fidelity_bus_state_save(void *buf, size_t len)
 {
     if (!buf || len < sizeof(bus_persist_t))
         return 0;
+    uint32_t eff_depth = bus_wbuf_depth();
+    /* Refuse to persist an internally inconsistent queue (config depth/model
+     * changed without reset): such a blob would be rejected on load. */
+    if (bus_wbuf_count && (!eff_depth || bus_wbuf_count > eff_depth))
+        return 0;
+    uint64_t saved_now = 0;
+    uint64_t saved_biu = 0;
+    uint32_t saved_count = 0;
+    uint32_t drop = 0;
+    if (eff_depth) {
+        saved_now = bus_now();
+        /* Read-only logical advance: entries already due at saved_now are
+         * folded into completed stats without mutating live state. */
+        while (drop < bus_wbuf_count && bus_wbuf_q[drop].due <= saved_now)
+            drop++;
+        uint64_t last_due = 0;
+        for (uint32_t i = drop; i < bus_wbuf_count; i++) {
+            uint64_t due = bus_wbuf_q[i].due;
+            if (due <= saved_now || due - saved_now > BUS_WBUF_DUE_MAX)
+                return 0;
+            if (i > drop && due < bus_wbuf_q[i - 1].due)
+                return 0;
+            last_due = due;
+        }
+        saved_count = bus_wbuf_count - drop;
+        if (saved_count == 0) {
+            saved_biu = bus_biu_free_at <= saved_now ? bus_biu_free_at
+                                                     : saved_now;
+        } else {
+            if (bus_biu_free_at < last_due ||
+                bus_biu_free_at - saved_now > BUS_WBUF_DUE_MAX)
+                return 0;
+            saved_biu = bus_biu_free_at;
+        }
+    }
     bus_persist_t *p = (bus_persist_t *)calloc(1, sizeof(*p));
     if (!p)
         return 0;
@@ -640,6 +994,20 @@ int fidelity_bus_state_save(void *buf, size_t len)
     p->st_uncached_write_cycles_total = bus_uncached_write_cycles_total;
     p->st_ihits = ibus_hits; p->st_imisses = ibus_misses;
     p->st_ifills = ibus_line_fills; p->st_ifill_cycles_total = ibus_fill_cycles_total;
+    p->st_wbuf_queued = bus_wbuf_queued;
+    p->st_wbuf_stores = bus_wbuf_stores;
+    p->st_wbuf_writebacks = bus_wbuf_writebacks;
+    p->st_wbuf_completed = bus_wbuf_completed + drop;
+    p->st_wbuf_full_stalls = bus_wbuf_full_stalls;
+    p->st_wbuf_read_conflicts = bus_wbuf_read_conflicts;
+    p->st_wbuf_drain_ops = bus_wbuf_drain_ops;
+    p->st_wbuf_wait_cycles = bus_wbuf_wait_cycles;
+    p->saved_now = saved_now;
+    p->biu_free_at = saved_biu;
+    p->wbuf_count = saved_count;
+    for (uint32_t i = 0; i < p->wbuf_count; i++)
+        p->wbuf[i] = bus_wbuf_q[drop + i];
+    memcpy(p->line_pa, bus_line_pa, sizeof(bus_line_pa));
     memcpy(p->phys_map, bus_phys_map, sizeof(bus_phys_map));
     memcpy(p->va_map, bus_va_map, sizeof(bus_va_map));
     memcpy(p->va_sub, bus_va_sub, sizeof(bus_va_sub));
@@ -676,6 +1044,8 @@ static int bus_cfg_valid(const fidelity_config_t *c)
     if (c->bus_icache_ways > BUS_IMAX_WAYS ||
         (c->bus_icache_ways && (c->bus_icache_ways & (c->bus_icache_ways - 1))))
         return 0;
+    if (c->bus_write_buffer_depth > FIDELITY_BUS_WBUF_MAX)
+        return 0;
     return 1;
 }
 
@@ -690,6 +1060,54 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     if (p->magic != BUS_PERSIST_MAGIC || p->version != BUS_PERSIST_VER ||
         p->struct_size != (uint32_t)sizeof(*p) ||
         !bus_cfg_valid(&p->cfg_fidelity)) {
+        free(p);
+        return 0;
+    }
+    if (p->wbuf_count > FIDELITY_BUS_WBUF_MAX ||
+        p->wbuf_count > p->cfg_fidelity.bus_write_buffer_depth ||
+        (p->wbuf_count && !p->cfg_fidelity.bus_model)) {
+        free(p);
+        return 0;
+    }
+    uint32_t cfg_line_words = p->cfg_fidelity.bus_line_words;
+    if (!cfg_line_words || cfg_line_words > 64)
+        cfg_line_words = 8;
+    uint32_t cfg_line_bytes = cfg_line_words * 4u;
+    uint64_t prev_due = p->saved_now;
+    for (uint32_t i = 0; i < p->wbuf_count; i++) {
+        const bus_wbuf_entry_t *e = &p->wbuf[i];
+        if (e->kind != BUS_WB_KIND_STORE &&
+            e->kind != BUS_WB_KIND_WRITEBACK) {
+            free(p);
+            return 0;
+        }
+        if (e->kind == BUS_WB_KIND_STORE) {
+            if (e->width != 1u && e->width != 2u && e->width != 4u) {
+                free(p);
+                return 0;
+            }
+        } else if (e->width != cfg_line_bytes) {
+            free(p);
+            return 0;
+        }
+        /* Deadlines must be future, FIFO non-decreasing and within the
+         * signed stall horizon; otherwise a malformed blob could stall the
+         * CPU for UINT64_MAX cycles. */
+        if (e->due <= p->saved_now ||
+            e->due - p->saved_now > BUS_WBUF_DUE_MAX ||
+            e->due < prev_due) {
+            free(p);
+            return 0;
+        }
+        prev_due = e->due;
+    }
+    if (p->wbuf_count == 0) {
+        if (p->biu_free_at > p->saved_now) {
+            free(p);
+            return 0;
+        }
+    } else if (p->biu_free_at < prev_due ||
+               p->biu_free_at - p->saved_now > BUS_WBUF_DUE_MAX) {
         free(p);
         return 0;
     }
@@ -708,6 +1126,27 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     bus_uncached_write_cycles_total = p->st_uncached_write_cycles_total;
     ibus_hits = p->st_ihits; ibus_misses = p->st_imisses;
     ibus_line_fills = p->st_ifills; ibus_fill_cycles_total = p->st_ifill_cycles_total;
+    bus_wbuf_queued = p->st_wbuf_queued;
+    bus_wbuf_stores = p->st_wbuf_stores;
+    bus_wbuf_writebacks = p->st_wbuf_writebacks;
+    bus_wbuf_completed = p->st_wbuf_completed;
+    bus_wbuf_full_stalls = p->st_wbuf_full_stalls;
+    bus_wbuf_read_conflicts = p->st_wbuf_read_conflicts;
+    bus_wbuf_drain_ops = p->st_wbuf_drain_ops;
+    bus_wbuf_wait_cycles = p->st_wbuf_wait_cycles;
+    /* Rebase external-bus deadlines onto the post-restore scheduler baseline
+     * (emu_loop restarts local scheduler time at zero). */
+    bus_clock_cycles = 0;
+    memset(bus_wbuf_q, 0, sizeof(bus_wbuf_q));
+    bus_wbuf_count = p->wbuf_count;
+    for (uint32_t i = 0; i < p->wbuf_count; i++) {
+        bus_wbuf_q[i] = p->wbuf[i];
+        bus_wbuf_q[i].due = p->wbuf[i].due > p->saved_now
+            ? p->wbuf[i].due - p->saved_now : 0;
+    }
+    bus_biu_free_at = p->biu_free_at > p->saved_now
+        ? p->biu_free_at - p->saved_now : 0;
+    memcpy(bus_line_pa, p->line_pa, sizeof(bus_line_pa));
     memcpy(bus_phys_map, p->phys_map, sizeof(bus_phys_map));
     memcpy(bus_va_map, p->va_map, sizeof(bus_va_map));
     memcpy(bus_va_sub, p->va_sub, sizeof(bus_va_sub));
@@ -726,11 +1165,25 @@ void fidelity_bus_snapshot(char *buf, size_t len)
 {
     if (!buf || !len)
         return;
+    uint32_t wb_depth = bus_wbuf_depth();
+    uint32_t wb_pend = 0;
+    uint32_t wb_done_extra = 0;
+    if (wb_depth) {
+        uint64_t wb_now = bus_now();
+        for (uint32_t i = 0; i < bus_wbuf_count; i++) {
+            if (bus_wbuf_q[i].due > wb_now)
+                wb_pend++;
+            else
+                wb_done_extra++;
+        }
+    }
     snprintf(buf, len,
              "bus_model=%u line_words=%u ways=%u sets=%u hit=%u fill=%u wb=%u uncR=%u uncW=%u "
              "hits=%llu misses=%llu fills=%llu cR=%llu cW=%llu uncR_n=%llu uncW_n=%llu "
              "wet=%llu wback=%llu fill_cyc=%llu wb_cyc=%llu wt_cyc=%llu uncR_cyc=%llu uncW_cyc=%llu "
-             "iline_words=%u iways=%u isets=%u i_hits=%llu i_misses=%llu i_fills=%llu i_fill_cyc=%llu",
+             "iline_words=%u iways=%u isets=%u i_hits=%llu i_misses=%llu i_fills=%llu i_fill_cyc=%llu "
+             "wbuf_depth=%u wbuf_pend=%u wbuf_queued=%llu wbuf_stores=%llu wbuf_wbacks=%llu "
+             "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
              fb_fidelity.bus_line_fill_cycles,
@@ -755,7 +1208,16 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              (unsigned long long)ibus_hits,
              (unsigned long long)ibus_misses,
              (unsigned long long)ibus_line_fills,
-             (unsigned long long)ibus_fill_cycles_total);
+             (unsigned long long)ibus_fill_cycles_total,
+             wb_depth, wb_pend,
+             (unsigned long long)bus_wbuf_queued,
+             (unsigned long long)bus_wbuf_stores,
+             (unsigned long long)bus_wbuf_writebacks,
+             (unsigned long long)(bus_wbuf_completed + wb_done_extra),
+             (unsigned long long)bus_wbuf_full_stalls,
+             (unsigned long long)bus_wbuf_read_conflicts,
+             (unsigned long long)bus_wbuf_drain_ops,
+             (unsigned long long)bus_wbuf_wait_cycles);
     size_t n = strlen(buf);
     if (n >= len)
         return;
@@ -777,7 +1239,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
             a_diag[i] = 0;
     }
     uint8_t a_gray = a_diag[0], a_fb = a_diag[1], a_cached = a_diag[2];
-    char tail[160];
+    char tail[256];
     int t = snprintf(tail, sizeof(tail),
                      " attr_gray=%02x attr_fb=%02x attr_cached=%02x cpu_ctl=%08x",
                      a_gray, a_fb, a_cached, arm.control);

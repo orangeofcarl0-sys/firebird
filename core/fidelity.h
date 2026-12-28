@@ -81,7 +81,12 @@ typedef struct fidelity_config {
     uint32_t bus_icache_line_words;  /* default 8 (32 B ARM926 I-cache line) */
     uint32_t bus_icache_sets;        /* default 128 (16 KiB / 4-way / 32 B) */
     uint32_t bus_icache_ways;        /* default 4 */
+    /* ARM926 write buffer FIFO depth (entries; 0=off/legacy synchronous).
+     * Architectural depth is not documented by ARM; configurable, max 32. */
+    uint32_t bus_write_buffer_depth;
 } fidelity_config_t;
+
+#define FIDELITY_BUS_WBUF_MAX 32u
 
 extern fidelity_config_t fb_fidelity;
 
