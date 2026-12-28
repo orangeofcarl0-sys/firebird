@@ -5,6 +5,7 @@
 #include "cpudefs.h"
 #include "debug.h"
 #include "mmu.h"
+#include "bus_model.h"
 
 // Detect overflow after an addition or subtraction
 #define ADD_OVERFLOW(left, right, sum) ((int32_t)(((left) ^ (sum)) & ((right) ^ (sum))) < 0)
@@ -484,6 +485,10 @@ void do_arm_instruction(Instruction i)
                 addr += 4;
         }
 
+        if (count > 0)
+            fidelity_bus_burst_begin(addr,
+                (uint32_t)count | (i.mem_multi.l ? 0u : 0x80000000u));
+
         for (unsigned reg = 0, reglist = i.mem_multi.reglist; reglist && reg < 15; reglist >>= 1, reg++) {
             if ((reglist & 1) == 0)
                 continue;
@@ -516,6 +521,8 @@ void do_arm_instruction(Instruction i)
             else // Store
                 write_word(addr, reg_pc_mem(15));
         }
+        if (count > 0)
+            fidelity_bus_burst_end();
         arm.reg[base_reg] = new_base;
         if (i.mem_multi.l && i.mem_multi.s && i.mem_multi.reglist & (1<<15))
             set_cpsr_full(get_spsr());

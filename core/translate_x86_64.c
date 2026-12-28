@@ -6,6 +6,7 @@
 #include "asmcode.h"
 #include "translate.h"
 #include "debug.h"
+#include "bus_model.h"
 #include "os/os.h"
 
 extern void translation_next() __asm__("translation_next");
@@ -975,6 +976,16 @@ data_proc_done:
             }
 
             emit_mov_x86reg_armreg(EDX, addr_reg);
+            if (count > 0) {
+                /* Notify the bus model of a multi-register transfer so
+                 * non-cacheable LDM/STM can be coalesced into one burst. */
+                emit_byte(0x8D); // LEA EDI, [EDX + offset]
+                emit_modrm_base_offset(REG_ARG1, EDX, offset);
+                uint32_t packed = (uint32_t)count |
+                                  (load ? 0u : 0x80000000u);
+                emit_mov_x86reg_immediate(REG_ARG2, (int)packed);
+                emit_call((uintptr_t)fidelity_bus_burst_begin);
+            }
             for (reg = 0; reg < 16; reg++) {
                 if (!(insn >> reg & 1))
                     continue;
@@ -998,6 +1009,17 @@ data_proc_done:
                     emit_call_nosave((uintptr_t)write_word_asm);
                 }
                 offset += 4;
+            }
+
+            if (count > 0) {
+                if (load && (insn & (1 << 15))) {
+                    /* Preserve loaded PC (EAX) across the C end call. */
+                    emit_mov_x86reg_x86reg(REG_ARG2, EAX);
+                    emit_call((uintptr_t)fidelity_bus_burst_end);
+                    emit_mov_x86reg_x86reg(EAX, REG_ARG2);
+                } else {
+                    emit_call((uintptr_t)fidelity_bus_burst_end);
+                }
             }
 
             if (writeback)

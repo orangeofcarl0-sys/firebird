@@ -4,6 +4,7 @@
 #include "emu.h"
 #include "mem.h"
 #include "mmu.h"
+#include "bus_model.h"
 
 static uint32_t shift(int type, uint32_t res, uint32_t count, int setcc) {
     //TODO: Verify!
@@ -240,16 +241,27 @@ void cpu_thumb_loop() {
                 CASE_x8(0xC0): { /* STMIA Rn!, {reglist} */
                     int i;
                     uint32_t addr = REG8;
+                    uint32_t start = addr;
+                    int count = __builtin_popcount(insn & 0xFFu);
+                    if (count)
+                        fidelity_bus_burst_begin(start,
+                            (uint32_t)count | 0x80000000u);
                     for (i = 0; i < 8; i++)
                         if (insn >> i & 1)
                             write_word(addr, arm.reg[i]), addr += 4;
+                    if (count)
+                        fidelity_bus_burst_end();
                     REG8 = addr;
                     break;
                 }
                 CASE_x8(0xC8): { /* LDMIA Rn!, {reglist} */
                     int i;
                     uint32_t addr = REG8;
+                    uint32_t start = addr;
+                    int count = __builtin_popcount(insn & 0xFFu);
                     uint32_t tmp = 0; // value not used, just suppressing uninitialized variable warning
+                    if (count)
+                        fidelity_bus_burst_begin(start, (uint32_t)count);
                     for (i = 0; i < 8; i++) {
                         if (insn >> i & 1) {
                             if (i == (insn >> 8 & 7))
@@ -259,6 +271,8 @@ void cpu_thumb_loop() {
                             addr += 4;
                         }
                     }
+                    if (count)
+                        fidelity_bus_burst_end();
                     // must set address register last so it is unchanged on exception
                     REG8 = addr;
                     if (insn >> (insn >> 8 & 7) & 1)

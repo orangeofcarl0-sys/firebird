@@ -109,6 +109,7 @@ void error(const char *fmt, ...) {
 
 void return_to_loop()
 {
+    fidelity_bus_burst_abort();
     emu_longjmp(restart_after_exception);
 }
 

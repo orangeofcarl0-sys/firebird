@@ -8,6 +8,14 @@
 extern "C" {
 #endif
 
+/* JIT-emitted calls use the SysV x86_64 argument registers even when the
+ * host binary is built for Windows x64; mirror cpu.h's SYSVABI attribute. */
+#if defined(__x86_64__) && (defined(_WIN32) || defined(WIN32))
+#define FIDELITY_SYSVABI __attribute__((sysv_abi))
+#else
+#define FIDELITY_SYSVABI
+#endif
+
 /* Simulation-level memory/cache/bus timing model for Classic ARM926EJ-S.
  * It is intentionally state/timing-only: actual guest memory contents stay
  * coherent in the backing arrays, while cache tags/line fills and uncached
@@ -30,6 +38,19 @@ void fidelity_bus_cache_invalidate_line(uint32_t mva);
 void fidelity_bus_cache_clean_line(uint32_t mva);
 void fidelity_bus_cache_clean_invalidate_line(uint32_t mva);
 uint32_t fidelity_bus_cache_test_clean(int invalidate);
+/* Multi-register LDM/STM burst context.  Call begin() before the first
+ * register transfer and end() after the last; count_and_write packs
+ * count (low 31 bits, 1..16) and write flag (bit 31).  Only non-cacheable
+ * memory with uniform attributes in one 4 KiB page is coalesced into one
+ * burst transaction according to the bus_burst_* config; cacheable or
+ * mixed-attribute accesses keep the per-word model.  Burst cycles/stats are
+ * settled as each word actually executes (setup on first word), so an
+ * exception abort only charges completed beats; abort()/end() clear leftover
+ * context safely from exception unwinding. */
+void FIDELITY_SYSVABI fidelity_bus_burst_begin(uint32_t mva,
+                                                uint32_t count_and_write);
+void FIDELITY_SYSVABI fidelity_bus_burst_end(void);
+void FIDELITY_SYSVABI fidelity_bus_burst_abort(void);
 /* ARM926EJ-S instruction cache (VIVT, 16 KiB 4-way 8-word / 128 sets).
  * Timing/tag model only: instruction bytes stay coherent in backing memory. */
 void fidelity_bus_icache_invalidate(void);

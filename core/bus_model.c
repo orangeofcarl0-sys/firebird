@@ -80,6 +80,15 @@ static uint64_t bus_wbuf_queued, bus_wbuf_stores, bus_wbuf_writebacks;
 static uint64_t bus_wbuf_completed, bus_wbuf_full_stalls;
 static uint64_t bus_wbuf_read_conflicts, bus_wbuf_drain_ops;
 static uint64_t bus_wbuf_wait_cycles;
+/* LDM/STM external burst transactions (non-cacheable memory). */
+static uint64_t bus_burst_txns, bus_burst_words, bus_burst_cycles_total;
+static uint32_t bus_multi_remaining;
+static uint32_t bus_multi_next_mva;
+static int bus_multi_write;
+static uint64_t bus_multi_cycles_left;
+static uint32_t bus_multi_setup_cycles;
+static uint32_t bus_multi_word_cycles;
+static int bus_multi_started;
 
 extern uint64_t sched_cpu_time_now(void);
 #if defined(__GNUC__)
@@ -352,6 +361,14 @@ void fidelity_bus_reset(void)
     bus_wbuf_completed = bus_wbuf_full_stalls = 0;
     bus_wbuf_read_conflicts = bus_wbuf_drain_ops = 0;
     bus_wbuf_wait_cycles = 0;
+    bus_burst_txns = bus_burst_words = bus_burst_cycles_total = 0;
+    bus_multi_remaining = 0;
+    bus_multi_next_mva = 0;
+    bus_multi_write = 0;
+    bus_multi_cycles_left = 0;
+    bus_multi_setup_cycles = 0;
+    bus_multi_word_cycles = 0;
+    bus_multi_started = 0;
     fidelity_bus_cache_invalidate();
     fidelity_bus_icache_invalidate();
 }
@@ -649,6 +666,72 @@ static uint8_t bus_lookup_attr(uint32_t phys, uint32_t mva, int use_va)
     return bus_default_attr;
 }
 
+FIDELITY_SYSVABI void fidelity_bus_burst_end(void)
+{
+    bus_multi_remaining = 0;
+    bus_multi_next_mva = 0;
+    bus_multi_write = 0;
+    bus_multi_cycles_left = 0;
+    bus_multi_setup_cycles = 0;
+    bus_multi_word_cycles = 0;
+    bus_multi_started = 0;
+}
+
+FIDELITY_SYSVABI void fidelity_bus_burst_abort(void)
+{
+    fidelity_bus_burst_end();
+}
+
+FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
+                                               uint32_t count_and_write)
+{
+    uint32_t count = count_and_write & 0x7fffffffu;
+    int write = (count_and_write >> 31) != 0;
+    /* Cancel any stale context before starting a new instruction's burst. */
+    fidelity_bus_burst_end();
+    if (!fb_fidelity.bus_model || !count || count > 16u)
+        return;
+    uint32_t min_words = fb_fidelity.bus_burst_min_words;
+    if (!min_words || count < min_words)
+        return;
+    uint64_t end64 = (uint64_t)mva + (uint64_t)count * 4u;
+    if (end64 > 0x100000000ULL)
+        return;
+    uint32_t last = (uint32_t)(end64 - 1u);
+    /* A burst must stay inside one 4 KiB page and have uniform attributes
+     * for every word (1 KiB subpage attributes included); mixed C/B or
+     * cache/MMIO crossings fall back to per-word modeling. */
+    if ((mva >> BUS_PAGE_SHIFT) != (last >> BUS_PAGE_SHIFT))
+        return;
+    uint8_t attr = bus_lookup_attr(0, mva, 1);
+    for (uint32_t i = 1; i < count; i++) {
+        if (bus_lookup_attr(0, mva + 4u * i, 1) != attr)
+            return;
+    }
+    int mmu_on = (arm.control & 1) != 0;
+    int mem_cacheable = (attr & BUS_MAP_CACHE) != 0;
+    int mem_bufferable = (attr & BUS_MAP_BUF) != 0;
+    int cacheable = mmu_on && mem_cacheable && (arm.control & 4);
+    if (cacheable)
+        return; /* cacheable LDM/STM keep per-word cache timing */
+    /* Bufferable STM with an active write buffer keeps per-word entries so
+     * store data/FIFO ordering semantics stay intact (real hardware STM
+     * write-buffer decomposition is UNVERIFIED). */
+    if (write && mem_bufferable && mmu_on && (arm.control & 8) &&
+        bus_wbuf_depth() != 0)
+        return;
+    uint32_t setup = fb_fidelity.bus_burst_setup_cycles;
+    uint32_t word = fb_fidelity.bus_burst_word_cycles;
+    uint64_t cyc64 = (uint64_t)setup + (uint64_t)word * count;
+    bus_multi_cycles_left = cyc64 > 0x7fffffffULL ? 0x7fffffffu : cyc64;
+    bus_multi_setup_cycles = setup;
+    bus_multi_word_cycles = word;
+    bus_multi_started = 0;
+    bus_multi_remaining = count;
+    bus_multi_next_mva = mva;
+    bus_multi_write = write;
+}
+
 static int bus_icache_access_line(uint32_t mva)
 {
     if (!fb_fidelity.bus_model)
@@ -730,6 +813,45 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
 {
     if (!fb_fidelity.bus_model)
         return;
+    if (bus_multi_remaining) {
+        if (write == bus_multi_write && mva == bus_multi_next_mva) {
+            int first = !bus_multi_started;
+            uint64_t want = (first ? (uint64_t)bus_multi_setup_cycles : 0) +
+                            (uint64_t)bus_multi_word_cycles;
+            if (want > bus_multi_cycles_left)
+                want = bus_multi_cycles_left;
+            bus_multi_cycles_left -= want;
+            bus_multi_started = 1;
+            if (want) {
+                if (bus_wbuf_depth() != 0) {
+                    uint64_t now = bus_now();
+                    (void)bus_external_sync((uint32_t)want, now);
+                } else {
+                    bus_add_cycles(want);
+                }
+            }
+            if (write) {
+                bus_uncached_writes++;
+                bus_uncached_write_cycles_total += want;
+            } else {
+                bus_uncached_reads++;
+                bus_uncached_read_cycles_total += want;
+            }
+            if (first)
+                bus_burst_txns++;
+            bus_burst_words++;
+            bus_burst_cycles_total += want;
+            bus_multi_remaining--;
+            bus_multi_next_mva += 4u;
+            if (!bus_multi_remaining)
+                fidelity_bus_burst_end();
+            return;
+        }
+        /* Unexpected access order/address/direction: stop suppressing.  Words
+         * already accessed keep their charged beats; this access and any
+         * remaining words use the normal per-word model (no double charge). */
+        fidelity_bus_burst_end();
+    }
     uint8_t attr = bus_lookup_attr(phys, mva, use_va);
     int mem_cacheable = (attr & BUS_MAP_CACHE) != 0;
     int mem_bufferable = (attr & BUS_MAP_BUF) != 0;
@@ -890,7 +1012,7 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 /* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
  * (host endianness, like the rest of Firebird's snapshot structs). */
 #define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
-#define BUS_PERSIST_VER   3u
+#define BUS_PERSIST_VER   4u
 
 typedef struct bus_persist {
     uint32_t magic;
@@ -912,6 +1034,7 @@ typedef struct bus_persist {
     uint64_t st_wbuf_completed, st_wbuf_full_stalls;
     uint64_t st_wbuf_read_conflicts, st_wbuf_drain_ops;
     uint64_t st_wbuf_wait_cycles;
+    uint64_t st_burst_txns, st_burst_words, st_burst_cycles_total;
     uint64_t saved_now;
     uint64_t biu_free_at;
     uint32_t wbuf_count;
@@ -934,9 +1057,13 @@ size_t fidelity_bus_state_size(void)
     return sizeof(bus_persist_t);
 }
 
+static int bus_cfg_valid(const fidelity_config_t *c);
+
 int fidelity_bus_state_save(void *buf, size_t len)
 {
     if (!buf || len < sizeof(bus_persist_t))
+        return 0;
+    if (!bus_cfg_valid(&fb_fidelity))
         return 0;
     uint32_t eff_depth = bus_wbuf_depth();
     /* Refuse to persist an internally inconsistent queue (config depth/model
@@ -1002,6 +1129,9 @@ int fidelity_bus_state_save(void *buf, size_t len)
     p->st_wbuf_read_conflicts = bus_wbuf_read_conflicts;
     p->st_wbuf_drain_ops = bus_wbuf_drain_ops;
     p->st_wbuf_wait_cycles = bus_wbuf_wait_cycles;
+    p->st_burst_txns = bus_burst_txns;
+    p->st_burst_words = bus_burst_words;
+    p->st_burst_cycles_total = bus_burst_cycles_total;
     p->saved_now = saved_now;
     p->biu_free_at = saved_biu;
     p->wbuf_count = saved_count;
@@ -1045,6 +1175,8 @@ static int bus_cfg_valid(const fidelity_config_t *c)
         (c->bus_icache_ways && (c->bus_icache_ways & (c->bus_icache_ways - 1))))
         return 0;
     if (c->bus_write_buffer_depth > FIDELITY_BUS_WBUF_MAX)
+        return 0;
+    if (c->bus_burst_min_words > 16u)
         return 0;
     return 1;
 }
@@ -1134,6 +1266,16 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     bus_wbuf_read_conflicts = p->st_wbuf_read_conflicts;
     bus_wbuf_drain_ops = p->st_wbuf_drain_ops;
     bus_wbuf_wait_cycles = p->st_wbuf_wait_cycles;
+    bus_burst_txns = p->st_burst_txns;
+    bus_burst_words = p->st_burst_words;
+    bus_burst_cycles_total = p->st_burst_cycles_total;
+    bus_multi_remaining = 0;
+    bus_multi_next_mva = 0;
+    bus_multi_write = 0;
+    bus_multi_cycles_left = 0;
+    bus_multi_setup_cycles = 0;
+    bus_multi_word_cycles = 0;
+    bus_multi_started = 0;
     /* Rebase external-bus deadlines onto the post-restore scheduler baseline
      * (emu_loop restarts local scheduler time at zero). */
     bus_clock_cycles = 0;
@@ -1183,7 +1325,8 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              "wet=%llu wback=%llu fill_cyc=%llu wb_cyc=%llu wt_cyc=%llu uncR_cyc=%llu uncW_cyc=%llu "
              "iline_words=%u iways=%u isets=%u i_hits=%llu i_misses=%llu i_fills=%llu i_fill_cyc=%llu "
              "wbuf_depth=%u wbuf_pend=%u wbuf_queued=%llu wbuf_stores=%llu wbuf_wbacks=%llu "
-             "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu",
+             "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu "
+             "burst_min=%u burst_setup=%u burst_word=%u burst_txns=%llu burst_words=%llu burst_cyc=%llu",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
              fb_fidelity.bus_line_fill_cycles,
@@ -1217,7 +1360,13 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              (unsigned long long)bus_wbuf_full_stalls,
              (unsigned long long)bus_wbuf_read_conflicts,
              (unsigned long long)bus_wbuf_drain_ops,
-             (unsigned long long)bus_wbuf_wait_cycles);
+             (unsigned long long)bus_wbuf_wait_cycles,
+             fb_fidelity.bus_burst_min_words,
+             fb_fidelity.bus_burst_setup_cycles,
+             fb_fidelity.bus_burst_word_cycles,
+             (unsigned long long)bus_burst_txns,
+             (unsigned long long)bus_burst_words,
+             (unsigned long long)bus_burst_cycles_total);
     size_t n = strlen(buf);
     if (n >= len)
         return;

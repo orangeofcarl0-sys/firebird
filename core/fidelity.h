@@ -84,6 +84,15 @@ typedef struct fidelity_config {
     /* ARM926 write buffer FIFO depth (entries; 0=off/legacy synchronous).
      * Architectural depth is not documented by ARM; configurable, max 32. */
     uint32_t bus_write_buffer_depth;
+    /* Multi-register LDM/STM external burst timing for non-cacheable memory.
+     * Real-device membench45 v2/v3 on Classic OS4.54.48 (120 MHz CPU)
+     * measured uncached LDM2/4/8 extra over cached hits of ~28/20/23.5
+     * cycles/block; LDM4/8 fit a fixed setup + per-word beat model
+     * (~16 + 1*count cycles), while LDM2 stays near scalar cost.
+     * min_words=0 disables burst modeling. */
+    uint32_t bus_burst_min_words;      /* default 4 */
+    uint32_t bus_burst_setup_cycles;   /* default 16 */
+    uint32_t bus_burst_word_cycles;    /* default 1 */
 } fidelity_config_t;
 
 #define FIDELITY_BUS_WBUF_MAX 32u

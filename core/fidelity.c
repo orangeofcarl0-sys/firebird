@@ -94,6 +94,11 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     /* Write buffer model defaults off (0) so round6 synchronous timing
      * baseline is unchanged unless explicitly enabled. */
     cfg->bus_write_buffer_depth = 0;
+    /* LDM/STM burst timing default calibrated from real membench45; disable
+     * with FB_FIDELITY_BUS_BURST_MIN_WORDS=0. */
+    cfg->bus_burst_min_words = 4;
+    cfg->bus_burst_setup_cycles = 16;
+    cfg->bus_burst_word_cycles = 1;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -273,6 +278,18 @@ void fidelity_init(void)
         "FB_FIDELITY_BUS_ICACHE_WAYS", fb_fidelity.bus_icache_ways);
     fb_fidelity.bus_write_buffer_depth = fidelity_env_u32(
         "FB_FIDELITY_BUS_WBUF_DEPTH", fb_fidelity.bus_write_buffer_depth);
+    fb_fidelity.bus_burst_min_words = fidelity_env_u32(
+        "FB_FIDELITY_BUS_BURST_MIN_WORDS", fb_fidelity.bus_burst_min_words);
+    fb_fidelity.bus_burst_setup_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_BURST_SETUP_CYCLES",
+        fb_fidelity.bus_burst_setup_cycles);
+    fb_fidelity.bus_burst_word_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_BURST_WORD_CYCLES",
+        fb_fidelity.bus_burst_word_cycles);
+    /* Invalid env threshold would make saved snapshots reject the config;
+     * fall back to the default 4-word burst threshold. */
+    if (fb_fidelity.bus_burst_min_words > 16u)
+        fb_fidelity.bus_burst_min_words = 4u;
 
     const char *trace_path = getenv("FB_FIDELITY_TRACE");
     if (trace_path && *trace_path)
@@ -308,7 +325,10 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_icache_line_words != b->bus_icache_line_words ||
            a->bus_icache_sets != b->bus_icache_sets ||
            a->bus_icache_ways != b->bus_icache_ways ||
-           a->bus_write_buffer_depth != b->bus_write_buffer_depth;
+           a->bus_write_buffer_depth != b->bus_write_buffer_depth ||
+           a->bus_burst_min_words != b->bus_burst_min_words ||
+           a->bus_burst_setup_cycles != b->bus_burst_setup_cycles ||
+           a->bus_burst_word_cycles != b->bus_burst_word_cycles;
 }
 
 void fidelity_reload(void)
