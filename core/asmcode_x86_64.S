@@ -80,6 +80,7 @@ addr_ok:
     mov     %rax, %rcx
     sub     TRANS_START_PTR(%rdx), %rcx
     mov     TRANS_JUMP_TABLE(%rdx), %rdx
+    xor     %r14d, %r14d      // entry boundary: no preceding load hazard
     jmp     *(%rdx, %rcx, 2)
     //That is the same as
     //shr    $2, %rcx

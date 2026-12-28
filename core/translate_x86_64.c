@@ -7,6 +7,8 @@
 #include "translate.h"
 #include "debug.h"
 #include "bus_model.h"
+#include "cpu_pipe.h"
+#include "fidelity.h"
 #include "os/os.h"
 
 extern void translation_next() __asm__("translation_next");
@@ -51,6 +53,59 @@ static inline void emit_inc_cycle_count(void) {
     emit_byte(0x41); /* REX.B */
     emit_byte(0xFF); /* INC r/m32, /0 */
     emit_byte(0x07); /* modrm: (%r15) */
+}
+
+static inline void emit_add_cycle_count(uint32_t n);
+
+/* Runtime ARM926 load-use state in %r14d: bitmask of registers loaded by
+ * the immediately preceding executed instruction (0 otherwise).  It is
+ * cleared at every translated-code entry in translation_next.  Inside each
+ * guest instruction (condition-true path) the previous value is tested for
+ * the load-use interlock first, then replaced by load_mask for a load or
+ * cleared for a non-load.  The condition-false path skips the body and
+ * executes a clear stub at the instruction end (see cond_jmp_offset fill),
+ * so conditional loads and branches into the middle of a translated block
+ * do not create false hazards. */
+static inline void emit_clear_pipe_reg(void) {
+    emit_byte(0x45); /* REX.RB */
+    emit_byte(0x31); /* XOR r/m32, r32 */
+    emit_byte(0xF6); /* modrm: r14d, r14d */
+}
+
+static inline void emit_set_pipe_reg(uint32_t mask) {
+    emit_byte(0x41); /* REX.B */
+    emit_byte(0xBE); /* MOV r14d, imm32 */
+    emit_dword((int)mask);
+}
+
+static inline void emit_pipe_hazard_check(uint32_t use_mask, uint32_t cycles) {
+    emit_byte(0x41); /* REX.B */
+    emit_byte(0xF7); /* TEST r/m32, imm32 (/0) */
+    emit_byte(0xC6); /* modrm: r14d */
+    emit_dword((int)use_mask);
+    emit_byte(0x74); /* JZ rel8 over the stall */
+    uint8_t *joff = out;
+    emit_byte(0);
+    emit_add_cycle_count(cycles);
+    *joff = (uint8_t)(out - (joff + 1));
+}
+
+/* Add N virtual CPU cycles inline (pipeline hazard/refill penalties). */
+static inline void emit_add_cycle_count(uint32_t n) {
+    if (!n)
+        return;
+    if (n > FIDELITY_MAX_CYCLE_COST)
+        n = FIDELITY_MAX_CYCLE_COST;
+    emit_byte(0x41); /* REX.B */
+    if (n <= 0x7Fu) {
+        emit_byte(0x83); /* ADD r/m32, imm8 */
+        emit_byte(0x07); /* modrm: (%r15) */
+        emit_byte((uint8_t)n);
+    } else {
+        emit_byte(0x81); /* ADD r/m32, imm32 */
+        emit_byte(0x07);
+        emit_dword(n);
+    }
 }
 
 /* The GOT is meant to reside in a fixed location in the JIT memory area,
@@ -361,6 +416,10 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
     outj = jtbl_bufptr;
     uint32_t pc = start_pc;
     uint32_t *insnp = start_insnp;
+    uint32_t prev_load_mask = 0;
+    int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
+    uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
 
     if (next_index >= MAX_TRANSLATIONS)
         error("too many translations");
@@ -385,6 +444,11 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
         }
         emit_inc_cycle_count();
         uint32_t insn = *insnp;
+        cpu_pipe_info_t pinfo;
+        pinfo.use_mask = pinfo.load_mask = 0;
+        pinfo.valid = pinfo.is_branch = pinfo.branch_uncond = 0;
+        if (pipe_on)
+            cpu_pipe_arm_decode(insn, &pinfo);
 
         /* Condition code */
         int cond = insn >> 28;
@@ -429,6 +493,15 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
         emit_byte(0);
         cond_jmp_offset = out;
 no_condition:
+        if (pipe_on && load_use && prev_load_mask && pinfo.valid &&
+            (pinfo.use_mask & prev_load_mask))
+            emit_pipe_hazard_check(pinfo.use_mask, load_use);
+        if (pipe_on) {
+            if (pinfo.valid && pinfo.load_mask)
+                emit_set_pipe_reg(pinfo.load_mask);
+            else
+                emit_clear_pipe_reg();
+        }
 
         if ((insn & 0xE000090) == 0x0000090) {
             if ((insn & 0xFC000F0) == 0x0000090) {
@@ -547,6 +620,8 @@ no_condition:
                 emit_mov_x86reg_armreg(EAX, target_reg);
                 if (insn & 0x20)
                     emit_mov_armreg_immediate(14, pc + 4);
+                if (pipe_on)
+                    emit_add_cycle_count(branch_pen);
                 emit_jump((uintptr_t)translation_next_bx);
                 stop_here = 1;
             } else if ((insn & 0xFBF0FFF) == 0x10F0000) {
@@ -940,6 +1015,8 @@ data_proc_done:
             }
 
             if (is_load && data_reg == 15) {
+                if (pipe_on)
+                    emit_add_cycle_count(branch_pen);
                 emit_jump((uintptr_t)translation_next_bx);
                 stop_here = 1;
             }
@@ -1030,6 +1107,10 @@ data_proc_done:
 
             if (insn & (1 << 15) && load) {
                 // LDM with PC
+                if (pipe_on) {
+                    emit_clear_pipe_reg();
+                    emit_add_cycle_count(branch_pen);
+                }
                 emit_jump((uintptr_t)translation_next_bx);
                 stop_here = 1;
             }
@@ -1038,19 +1119,42 @@ data_proc_done:
             if (insn & (1 << 24))
                 emit_mov_armreg_immediate(14, pc + 4);
             emit_mov_x86reg_immediate(EAX, pc + 8 + ((int32_t)(insn << 8) >> 6));
+            if (pipe_on)
+                emit_add_cycle_count(branch_pen);
             emit_jump((uintptr_t)translation_next);
             stop_here = 1;
         } else {
             break;
         }
 
-        /* Fill in the conditional jump offset */
+        /* Fill in the conditional jump offset.  Conditional non-branch
+         * instructions fall through to the next instruction inline, so the
+         * condition-false path must clear the runtime load-use state (%r14d).
+         * A condition-true load sets %r14d in its body and jumps over that
+         * clear; non-loads/false paths leave %r14d == 0. */
         if (cond_jmp_offset) {
-            if (out - cond_jmp_offset > 0x7F)
-                goto unimpl; /* yes, this could happen (with large LDM/STM) */
-            cond_jmp_offset[-1] = out - cond_jmp_offset;
+            if (pipe_on) {
+                if (!stop_here && pinfo.valid && pinfo.load_mask) {
+                    emit_byte(0xEB); /* JMP rel8 */
+                    emit_byte(3);    /* skip xor r14d,r14d */
+                }
+                if (out - cond_jmp_offset > 0x7F)
+                    goto unimpl; /* yes, this could happen (with large LDM/STM) */
+                cond_jmp_offset[-1] = out - cond_jmp_offset;
+                emit_clear_pipe_reg();
+            } else {
+                if (out - cond_jmp_offset > 0x7F)
+                    goto unimpl; /* yes, this could happen (with large LDM/STM) */
+                cond_jmp_offset[-1] = out - cond_jmp_offset;
+            }
         }
 
+        if (pipe_on) {
+            if (pinfo.valid && pinfo.load_mask)
+                prev_load_mask = pinfo.load_mask;
+            else
+                prev_load_mask = 0;
+        }
         RAM_FLAGS(insnp) |= (RF_CODE_TRANSLATED | next_index << RFS_TRANSLATION_INDEX);
         pc += 4;
         insnp++;

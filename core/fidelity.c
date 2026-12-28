@@ -85,15 +85,18 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_cache_ways = 4;
     cfg->bus_cache_hit_cycles = 0;
     /* Jointly fitted to controlled membench45 v2/v3 same-instruction loops
-     * (base 1 cycle/instr): cached hit word 3.64 cycles/load -> +1, half/byte
-     * ~4.55 -> +2; scan linefill 22 with 7 hit words reproduces 64 KiB scan
-     * 46.57 cycles/block (pred 47); uncached scalar read 19 (pred 170 vs
-     * 166.5 cycles/block); same-value load+store delta gives uncached write
-     * 10 cycles/store (pred 250 vs 249). */
-    cfg->bus_line_fill_cycles = 22;
+     * with the ARM926 pipeline model: base 1 cycle/instr + taken branch +2
+     * + load-use interlock +1.  cached word hit 3.64 cycles/load -> scalar
+     * hit width cost 0 (load-use accounts for the latency), half/byte
+     * ~4.55 -> +1; scan linefill 18 reproduces 64 KiB scan 46.6 cycles/block
+     * (pred 46) and stride hit/miss curves; uncached scalar read 17 (166.5
+     * real vs 164 pred); same-value load+store gives uncached write 11
+     * (248.9 real vs 252 pred).  Cached store back-to-back remains on the
+     * legacy model (write-buffer calibration pending). */
+    cfg->bus_line_fill_cycles = 18;
     cfg->bus_line_writeback_cycles = 29;
-    cfg->bus_uncached_read_cycles = 19;
-    cfg->bus_uncached_write_cycles = 10;
+    cfg->bus_uncached_read_cycles = 17;
+    cfg->bus_uncached_write_cycles = 11;
     cfg->bus_icache_line_words = 8;
     cfg->bus_icache_sets = 128;
     cfg->bus_icache_ways = 4;
@@ -103,13 +106,17 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     /* LDM/STM burst timing default calibrated from real membench45; disable
      * with FB_FIDELITY_BUS_BURST_MIN_WORDS=0. */
     cfg->bus_burst_min_words = 4;
-    cfg->bus_burst_setup_cycles = 16;
-    /* word=2 includes the per-word cached-load hit beat cost (1) so the
-     * uncached LDM4/8 delta over cached hits stays ~20/24 cycles. */
+    cfg->bus_burst_setup_cycles = 15;
+    /* word=2 + pipeline load-use interlock and cacheable LDM beats jointly
+     * reproduce real LDM4/8 absolute blocks and uncached-vs-cached deltas. */
     cfg->bus_burst_word_cycles = 2;
-    cfg->bus_cache_hit_word_cycles = 1;
-    cfg->bus_cache_hit_half_cycles = 2;
-    cfg->bus_cache_hit_byte_cycles = 2;
+    cfg->bus_cache_hit_word_cycles = 0;
+    cfg->bus_cache_hit_half_cycles = 1;
+    cfg->bus_cache_hit_byte_cycles = 1;
+    cfg->bus_cache_ldm_beat_cycles = 1;
+    cfg->cpu_pipeline_model = 1;
+    cfg->cpu_taken_branch_cycles = 2;
+    cfg->cpu_load_use_cycles = 1;
 
     switch (profile) {
         case FIDELITY_PROFILE_REAL31:
@@ -306,6 +313,26 @@ void fidelity_init(void)
     fb_fidelity.bus_cache_hit_byte_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_HIT_BYTE_CYCLES",
         fb_fidelity.bus_cache_hit_byte_cycles);
+    fb_fidelity.bus_cache_ldm_beat_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_LDM_BEAT_CYCLES",
+        fb_fidelity.bus_cache_ldm_beat_cycles);
+    fb_fidelity.cpu_pipeline_model = fidelity_env_u32(
+        "FB_FIDELITY_CPU_PIPELINE_MODEL",
+        fb_fidelity.cpu_pipeline_model);
+    fb_fidelity.cpu_taken_branch_cycles = fidelity_env_u32(
+        "FB_FIDELITY_CPU_BRANCH_CYCLES",
+        fb_fidelity.cpu_taken_branch_cycles);
+    fb_fidelity.cpu_load_use_cycles = fidelity_env_u32(
+        "FB_FIDELITY_CPU_LOAD_USE_CYCLES",
+        fb_fidelity.cpu_load_use_cycles);
+    if (fb_fidelity.bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_ldm_beat_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.cpu_taken_branch_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.cpu_load_use_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.cpu_pipeline_model > 1u)
+        fb_fidelity.cpu_pipeline_model = 1u;
     /* Invalid env threshold would make saved snapshots reject the config;
      * fall back to the default 4-word burst threshold. */
     if (fb_fidelity.bus_burst_min_words > 16u)
@@ -351,7 +378,11 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_burst_word_cycles != b->bus_burst_word_cycles ||
            a->bus_cache_hit_word_cycles != b->bus_cache_hit_word_cycles ||
            a->bus_cache_hit_half_cycles != b->bus_cache_hit_half_cycles ||
-           a->bus_cache_hit_byte_cycles != b->bus_cache_hit_byte_cycles;
+           a->bus_cache_hit_byte_cycles != b->bus_cache_hit_byte_cycles ||
+           a->bus_cache_ldm_beat_cycles != b->bus_cache_ldm_beat_cycles ||
+           a->cpu_pipeline_model != b->cpu_pipeline_model ||
+           a->cpu_taken_branch_cycles != b->cpu_taken_branch_cycles ||
+           a->cpu_load_use_cycles != b->cpu_load_use_cycles;
 }
 
 void fidelity_reload(void)

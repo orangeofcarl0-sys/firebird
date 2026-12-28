@@ -5,6 +5,8 @@
 #include "mem.h"
 #include "mmu.h"
 #include "bus_model.h"
+#include "cpu_pipe.h"
+#include "fidelity.h"
 
 static uint32_t shift(int type, uint32_t res, uint32_t count, int setcc) {
     //TODO: Verify!
@@ -80,6 +82,14 @@ static inline void set_nz_flags(uint32_t value) {
 }
 
 void cpu_thumb_loop() {
+    int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
+    uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
+    if (load_use > FIDELITY_MAX_CYCLE_COST)
+        load_use = FIDELITY_MAX_CYCLE_COST;
+    if (branch_pen > FIDELITY_MAX_CYCLE_COST)
+        branch_pen = FIDELITY_MAX_CYCLE_COST;
+    uint32_t thumb_prev_load = 0;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 2) {
         uint16_t *insnp = (uint16_t*) read_instruction(arm.reg[15] & ~1);
         uint16_t insn = *insnp;
@@ -103,6 +113,15 @@ void cpu_thumb_loop() {
 
         arm.reg[15] += 2;
         cycle_count_delta++;
+        cpu_pipe_info_t tp;
+        if (pipe_on) {
+            cpu_pipe_thumb_decode(insn, &tp);
+            if (tp.valid && load_use && (tp.use_mask & thumb_prev_load))
+                cycle_count_delta += (int)load_use;
+            thumb_prev_load = tp.valid ? tp.load_mask : 0u;
+        } else {
+            thumb_prev_load = 0u;
+        }
 
 #define CASE_x2(base) case base: case base+1
 #define CASE_x4(base) CASE_x2(base): CASE_x2(base+2)
@@ -170,6 +189,8 @@ void cpu_thumb_loop() {
                 uint32_t target = get_reg_pc_thumb(insn >> 3 & 15);
                 if (insn & 0x80)
                     arm.reg[14] = arm.reg[15] + 1;
+                if (pipe_on)
+                    cycle_count_delta += (int)branch_pen;
                 arm.reg[15] = target & ~1;
                 if (!(target & 1)) {
                     arm.cpsr_low28 &= ~0x20; /* Exit THUMB mode */
@@ -224,6 +245,9 @@ void cpu_thumb_loop() {
                     if (insn & 0x100) {
                         uint32_t target = read_word(addr); addr += 4;
                         arm.reg[15] = target & ~1;
+                        if (pipe_on)
+                            cycle_count_delta += (int)branch_pen;
+                        thumb_prev_load = 0;
                         if (!(target & 1)) {
                             arm.cpsr_low28 &= ~0x20;
                             arm.reg[13] = addr;
@@ -279,7 +303,7 @@ void cpu_thumb_loop() {
                         REG8 = tmp;
                     break;
                 }
-#define BRANCH_IF(cond) if (cond) arm.reg[15] += 2 + ((int8_t)insn << 1); break;
+#define BRANCH_IF(cond) if (cond) { arm.reg[15] += 2 + ((int8_t)insn << 1); if (pipe_on) cycle_count_delta += (int)branch_pen; } break;
             case 0xD0: /* BEQ */ BRANCH_IF(arm.cpsr_z)
                     case 0xD1: /* BNE */ BRANCH_IF(!arm.cpsr_z)
               case 0xD2: /* BCS */ BRANCH_IF(arm.cpsr_c)
@@ -299,11 +323,16 @@ void cpu_thumb_loop() {
                   cpu_exception(EX_SWI);
                 return; /* Exits THUMB mode */
 
-                CASE_x8(0xE0): /* B */ arm.reg[15] += 2 + ((int32_t)insn << 21 >> 20); break;
+                CASE_x8(0xE0): /* B */ {
+                    arm.reg[15] += 2 + ((int32_t)insn << 21 >> 20);
+                    if (pipe_on) cycle_count_delta += (int)branch_pen;
+                    break;
+                }
                 CASE_x8(0xE8): { /* Second half of BLX */
                     uint32_t target = (arm.reg[14] + ((insn & 0x7FF) << 1)) & ~3;
                     arm.reg[14] = arm.reg[15] + 1;
                     arm.reg[15] = target;
+                    if (pipe_on) cycle_count_delta += (int)branch_pen;
                     arm.cpsr_low28 &= ~0x20; /* Exit THUMB mode */
                     return;
                 }
@@ -314,6 +343,7 @@ void cpu_thumb_loop() {
                     uint32_t target = arm.reg[14] + ((insn & 0x7FF) << 1);
                     arm.reg[14] = arm.reg[15] + 1;
                     arm.reg[15] = target;
+                    if (pipe_on) cycle_count_delta += (int)branch_pen;
                     break;
                 }
             default:

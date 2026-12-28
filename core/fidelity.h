@@ -86,25 +86,44 @@ typedef struct fidelity_config {
     uint32_t bus_write_buffer_depth;
     /* Multi-register LDM/STM external burst timing for non-cacheable memory.
      * Real-device membench45 v2/v3 on Classic OS4.54.48 (120 MHz CPU)
-     * measured uncached LDM2/4/8 extra over cached hits of ~28/20/23.5
-     * cycles/block; LDM4/8 fit a fixed setup + per-word beat model
-     * (~16 + 1*count cycles), while LDM2 stays near scalar cost.
-     * min_words=0 disables burst modeling. */
+     * measured uncached LDM2/4/8 blocks; after adding the ARM926 pipeline
+     * model (taken branch +2, load-use interlock +1, cached LDM beat +1 per
+     * register after the first), LDM4/8 fit setup 15 + word 2 with
+     * min_words=4; LDM2 stays on scalar timing. */
     uint32_t bus_burst_min_words;      /* default 4 */
-    uint32_t bus_burst_setup_cycles;   /* default 16 */
+    uint32_t bus_burst_setup_cycles;   /* default 15 */
     uint32_t bus_burst_word_cycles;    /* default 2 */
     /* Cacheable load-hit service cost by access width (cycles added on top
-     * of bus_cache_hit_cycles).  Calibrated by real-member membench45 v2/v3:
-     * unrolled-8 4 KiB hit loops were word 3.64, half 4.57, byte 4.54
-     * cycles/load with the model's 1 cycle/instruction baseline; integer
-     * defaults 1/2/2.  Cached store hits keep using bus_cache_hit_cycles
-     * until the store path is calibrated with an isolated probe. */
-    uint32_t bus_cache_hit_word_cycles;  /* default 1 */
-    uint32_t bus_cache_hit_half_cycles;  /* default 2 */
-    uint32_t bus_cache_hit_byte_cycles;  /* default 2 */
+     * of bus_cache_hit_cycles).  With the Round10 ARM926 pipeline model the
+     * scalar word load-use latency is modeled by cpu_load_use_cycles, while
+     * byte/half loads show ~+1 cycle per load in real membench45 v2/v3
+     * (word 3.64, half 4.57, byte 4.54 cycles/load); defaults 0/1/1.
+     * Cached store hits keep using bus_cache_hit_cycles. */
+    uint32_t bus_cache_hit_word_cycles;  /* default 0 */
+    uint32_t bus_cache_hit_half_cycles;  /* default 1 */
+    uint32_t bus_cache_hit_byte_cycles;  /* default 1 */
+    /* Extra CPU cycles per register after the first for cacheable LDM
+     * multi-register reads (ARM926 sequential cache beats).  Gated like the
+     * uncached burst by bus_burst_min_words (count >= min_words; min_words=0
+     * disables all multi-register modeling), and charged for every matched
+     * word after the first inside the cacheable LDM context, including a word
+     * that starts a new cache line (which also pays its linefill). */
+    uint32_t bus_cache_ldm_beat_cycles;  /* default 1 */
+    /* ARM926EJ-S 5-stage pipeline timing hazards.  Only active when
+     * bus_model=1; 0 restores the legacy 1 cycle/instruction model.
+     * cpu_taken_branch_cycles=2 is the refill penalty on top of the 1-cycle
+     * branch issue (taken B/BL/BX total 3 cycles); cpu_load_use_cycles=1 is
+     * the documented ARM9TDMI load-use interlock for LDR/LDRB/LDRH/etc and
+     * LDM followed immediately by an instruction using the loaded register. */
+    uint32_t cpu_pipeline_model;         /* default 1 */
+    uint32_t cpu_taken_branch_cycles;    /* default 2 */
+    uint32_t cpu_load_use_cycles;        /* default 1 */
 } fidelity_config_t;
 
 #define FIDELITY_BUS_WBUF_MAX 32u
+/* Upper bound for per-instruction pipeline/beat cycle costs (keeps inline
+ * 32-bit cycle_count_delta additions far from signed overflow). */
+#define FIDELITY_MAX_CYCLE_COST 0x00FFFFFFu
 
 extern fidelity_config_t fb_fidelity;
 
