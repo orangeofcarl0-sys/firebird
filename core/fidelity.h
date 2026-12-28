@@ -126,6 +126,9 @@ typedef struct fidelity_config {
 #define FIDELITY_MAX_CYCLE_COST 0x00FFFFFFu
 
 extern fidelity_config_t fb_fidelity;
+/* Incremented on every fidelity_init/reload so long-running CPU loops can
+ * refresh cached pipeline config and reset transient hazard state. */
+extern uint32_t fidelity_config_generation;
 
 void fidelity_init(void);
 void fidelity_reload(void);

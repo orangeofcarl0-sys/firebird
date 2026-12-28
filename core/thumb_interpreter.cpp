@@ -81,15 +81,31 @@ static inline void set_nz_flags(uint32_t value) {
     arm.cpsr_z = value == 0;
 }
 
+static void thumb_pipe_get_cfg(int *on, uint32_t *load_use, uint32_t *branch_pen)
+{
+    *on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    *load_use = fb_fidelity.cpu_load_use_cycles;
+    *branch_pen = fb_fidelity.cpu_taken_branch_cycles;
+    if (*load_use > FIDELITY_MAX_CYCLE_COST)
+        *load_use = FIDELITY_MAX_CYCLE_COST;
+    if (*branch_pen > FIDELITY_MAX_CYCLE_COST)
+        *branch_pen = FIDELITY_MAX_CYCLE_COST;
+}
+
 void cpu_thumb_loop() {
-    int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
-    uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
-    uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
-    if (load_use > FIDELITY_MAX_CYCLE_COST)
-        load_use = FIDELITY_MAX_CYCLE_COST;
-    if (branch_pen > FIDELITY_MAX_CYCLE_COST)
-        branch_pen = FIDELITY_MAX_CYCLE_COST;
+    int pipe_on;
+    uint32_t load_use, branch_pen;
+    thumb_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+    if (cpu_pipe_seen_generation &&
+        cpu_pipe_seen_generation != fidelity_config_generation)
+        cpu_pipe_reset_state();
+    cpu_pipe_seen_generation = fidelity_config_generation;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 2) {
+        if (cpu_pipe_seen_generation != fidelity_config_generation) {
+            cpu_pipe_seen_generation = fidelity_config_generation;
+            thumb_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+            cpu_pipe_reset_state();
+        }
         uint16_t *insnp = (uint16_t*) read_instruction(arm.reg[15] & ~1);
         uint16_t insn = *insnp;
         uintptr_t flags = RAM_FLAGS((uintptr_t)insnp & ~3);

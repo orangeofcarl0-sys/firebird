@@ -1281,7 +1281,17 @@ static int bus_cfg_valid(const fidelity_config_t *c)
         return 0;
     if (c->bus_burst_min_words > 16u)
         return 0;
-    if (c->bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST ||
+    if (c->bus_cache_hit_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_line_fill_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_line_writeback_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_uncached_read_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_uncached_write_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_cache_hit_word_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_cache_hit_half_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_cache_hit_byte_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_burst_setup_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_burst_word_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
         return 0;

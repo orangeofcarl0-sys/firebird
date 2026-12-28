@@ -33,6 +33,8 @@ int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v);
  * switches/exceptions and at JIT entry. */
 extern uint32_t cpu_pipe_fallback_prev_load;
 extern uint32_t cpu_pipe_thumb_prev_load;
+/* Shared last-seen fidelity pipeline config generation for ARM/Thumb loops. */
+extern uint32_t cpu_pipe_seen_generation;
 void cpu_pipe_reset_state(void);
 
 #ifdef __cplusplus

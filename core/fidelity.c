@@ -22,6 +22,7 @@
 #include "mmu.h"
 
 fidelity_config_t fb_fidelity;
+uint32_t fidelity_config_generation = 1u;
 
 static int fidelity_initialized;
 static FILE *fidelity_trace_fp;
@@ -325,6 +326,26 @@ void fidelity_init(void)
     fb_fidelity.cpu_load_use_cycles = fidelity_env_u32(
         "FB_FIDELITY_CPU_LOAD_USE_CYCLES",
         fb_fidelity.cpu_load_use_cycles);
+    if (fb_fidelity.bus_cache_hit_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_hit_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_line_fill_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_line_fill_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_line_writeback_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_line_writeback_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_uncached_read_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_uncached_read_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_uncached_write_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_uncached_write_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_cache_hit_word_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_hit_word_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_cache_hit_half_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_hit_half_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_cache_hit_byte_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_hit_byte_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_burst_setup_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_burst_setup_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_burst_word_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_burst_word_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST)
         fb_fidelity.bus_cache_ldm_beat_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST)
@@ -385,6 +406,15 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->cpu_load_use_cycles != b->cpu_load_use_cycles;
 }
 
+static int fidelity_pipeline_cfg_differs(const fidelity_config_t *a,
+                                         const fidelity_config_t *b)
+{
+    return a->bus_model != b->bus_model ||
+           a->cpu_pipeline_model != b->cpu_pipeline_model ||
+           a->cpu_taken_branch_cycles != b->cpu_taken_branch_cycles ||
+           a->cpu_load_use_cycles != b->cpu_load_use_cycles;
+}
+
 void fidelity_reload(void)
 {
     fidelity_config_t old = fb_fidelity;
@@ -392,6 +422,7 @@ void fidelity_reload(void)
     fidelity_initialized = 0;
     memset(&fb_fidelity, 0, sizeof(fb_fidelity));
     fidelity_init();
+    int pipe_changed = fidelity_pipeline_cfg_differs(&old, &fb_fidelity);
     if (fidelity_bus_cfg_differs(&old, &fb_fidelity)) {
         /* Cache tags/maps were built under the old geometry/policy; reset
          * model state and refresh guest action flags / VA attributes. */
@@ -399,6 +430,8 @@ void fidelity_reload(void)
         memory_fidelity_reload();
         addr_cache_flush();
     }
+    if (pipe_changed)
+        fidelity_config_generation++;
 }
 
 static void fidelity_json_string(FILE *f, const char *s)

@@ -9,6 +9,7 @@ static inline uint32_t rbit(unsigned r)
 
 uint32_t cpu_pipe_fallback_prev_load;
 uint32_t cpu_pipe_thumb_prev_load;
+uint32_t cpu_pipe_seen_generation;
 
 void cpu_pipe_reset_state(void)
 {
@@ -80,23 +81,59 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
                                  rbit((insn >> 16) & 15u);
             out->valid = 1;
         } else if ((insn & 0x0E000090u) == 0x00000090u) {
-            /* Halfword / signed byte / signed halfword transfer. */
+            /* Halfword / signed byte / signed halfword / doubleword. */
             int is_load = (insn & (1u << 20)) != 0;
-            int type = (int)((insn >> 5) & 3u); /* 1=H,2=SB,3=SH */
+            int type = (int)((insn >> 5) & 3u); /* 1=H,2=SB/LDRD,3=SH/STRD */
             unsigned base = (insn >> 16) & 15u;
             unsigned data = (insn >> 12) & 15u;
-            if (type != 0 && (is_load || type == 1)) {
-                out->use_mask = rbit(base);
-                if (!(insn & (1u << 22)))
-                    out->use_mask |= rbit(insn & 15u);
-                if (is_load) {
-                    if (data < 15u)
-                        out->load_mask |= rbit(data);
-                } else {
-                    out->use_mask |= rbit(data);
-                }
-                out->valid = 1;
+            if (type == 0)
+                return;
+            out->use_mask = rbit(base);
+            if (!(insn & (1u << 22)))
+                out->use_mask |= rbit(insn & 15u);
+            if (is_load) {
+                if (data < 15u)
+                    out->load_mask |= rbit(data);
+            } else if (type == 1) {
+                out->use_mask |= rbit(data);
+            } else if (type == 2) {
+                /* LDRD: bit20 is 0 in this encoding; loads Rd,Rd+1.
+                 * Rt=14 would load PC (unpredictable per architecture). */
+                if ((data & 1u) || data >= 14u)
+                    return;
+                out->load_mask |= rbit(data) | rbit(data + 1u);
+            } else {
+                /* STRD: stores Rd,Rd+1 (even register pair, Rt<14). */
+                if ((data & 1u) || data >= 14u)
+                    return;
+                out->use_mask |= rbit(data) | rbit(data + 1u);
             }
+            out->valid = 1;
+            return;
+        } else if ((insn & 0x0F900090u) == 0x01000080u) {
+            /* ARMv5TE signed multiply/accumulate: SMULxy/SMLAxy/
+             * SMULWy/SMLAWy/SMLALxy (interpreter fallback path). */
+            int mtype = (int)((insn >> 21) & 3u);
+            unsigned left = insn & 15u;
+            unsigned right = (insn >> 8) & 15u;
+            unsigned lo = (insn >> 12) & 15u;
+            unsigned hi = (insn >> 16) & 15u;
+            uint32_t use = rbit(left) | rbit(right);
+            if (mtype == 0)
+                use |= rbit(lo); /* SMLAxy accumulates */
+            else if (mtype == 1) {
+                if (!(insn & 0x20u))
+                    use |= rbit(lo); /* SMLAWy accumulates */
+            } else if (mtype == 2) {
+                use |= rbit(lo) | rbit(hi); /* SMLALxy 64-bit acc */
+            }
+            out->use_mask = use;
+            out->valid = 1;
+            return;
+        } else if ((insn & 0x0F900FF0u) == 0x01000050u) {
+            /* ARMv5TE QADD/QSUB/QDADD/QDSUB saturated arithmetic. */
+            out->use_mask = rbit(insn & 15u) | rbit((insn >> 16) & 15u);
+            out->valid = 1;
             return;
         } else if ((insn & 0x0FFFFFD0u) == 0x012FFF10u) {
             /* BX / BLX Rm (bits27:26=00, bit25=0; checked before the

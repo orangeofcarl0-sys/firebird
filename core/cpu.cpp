@@ -25,17 +25,33 @@
 // Global CPU state
 struct arm_state arm;
 
+static void cpu_pipe_get_cfg(int *on, uint32_t *load_use, uint32_t *branch_pen)
+{
+    *on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    *load_use = fb_fidelity.cpu_load_use_cycles;
+    *branch_pen = fb_fidelity.cpu_taken_branch_cycles;
+    if (*load_use > FIDELITY_MAX_CYCLE_COST)
+        *load_use = FIDELITY_MAX_CYCLE_COST;
+    if (*branch_pen > FIDELITY_MAX_CYCLE_COST)
+        *branch_pen = FIDELITY_MAX_CYCLE_COST;
+}
+
 void cpu_arm_loop()
 {
-    int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
-    uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
-    uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
-    if (load_use > FIDELITY_MAX_CYCLE_COST)
-        load_use = FIDELITY_MAX_CYCLE_COST;
-    if (branch_pen > FIDELITY_MAX_CYCLE_COST)
-        branch_pen = FIDELITY_MAX_CYCLE_COST;
+    int pipe_on;
+    uint32_t load_use, branch_pen;
+    cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+    if (cpu_pipe_seen_generation &&
+        cpu_pipe_seen_generation != fidelity_config_generation)
+        cpu_pipe_reset_state();
+    cpu_pipe_seen_generation = fidelity_config_generation;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 4)
     {
+        if (cpu_pipe_seen_generation != fidelity_config_generation) {
+            cpu_pipe_seen_generation = fidelity_config_generation;
+            cpu_pipe_get_cfg(&pipe_on, &load_use, &branch_pen);
+            cpu_pipe_reset_state();
+        }
         arm.reg[15] &= ~0x3; // Align PC
         Instruction *p = static_cast<Instruction*>(read_instruction(arm.reg[15]));
         if(!p)
@@ -506,7 +522,8 @@ bool cpu_resume(const emu_snapshot *s)
            && snapshot_read(s, &cpu_pipe_fallback_prev_load,
                             sizeof(cpu_pipe_fallback_prev_load))
            && snapshot_read(s, &cpu_pipe_thumb_prev_load,
-                            sizeof(cpu_pipe_thumb_prev_load));
+                            sizeof(cpu_pipe_thumb_prev_load))
+           && (cpu_pipe_seen_generation = fidelity_config_generation, true);
 }
 
 bool cpu_suspend(emu_snapshot *s)
