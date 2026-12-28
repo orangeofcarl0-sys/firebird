@@ -689,7 +689,8 @@ static void bus_add_cycles(uint64_t cycles)
 
 /* Cacheable load-hit service time: legacy base cost plus width-specific
  * increment (real membench45 v2/v3 shows half/byte loads slower than word
- * loads on cached reads).  Cached stores keep the legacy base only. */
+ * loads on cached reads).  Cached scalar stores keep the legacy base only;
+ * warm STM hits add cacheable multi beats separately. */
 static uint32_t bus_read_hit_cycles(uint32_t width)
 {
     uint32_t extra;
@@ -777,9 +778,7 @@ FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
          * base+1 beat) keep per-word cache/fill handling and track the
          * multi-register context so cached-hit beats after the first word
          * can be charged.  min_words=0 disables all multi-register modeling.
-         * NOTE: real hardware does not write-allocate on cacheable write
-         * misses, but this model's miss path still allocates a dirty line and
-         * charges linefill (documented residual). */
+         * Cacheable WB write misses are no-write-allocate (no linefill). */
         int stm_ok = write && min_words != 0u && count >= 2u;
         int ldm_ok = !write && min_words != 0u && count >= min_words;
         if (stm_ok || ldm_ok) {
@@ -924,9 +923,9 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                         bus_add_cycles(beat);
                 } else {
                     /* Cached store hit beats are charged in the write-hit
-                     * branch only.  Write misses keep the current model's
-                     * write-allocate/fill miss path without a cache beat
-                     * (real hardware no-write-allocate remains a residual). */
+                     * branch only.  Cacheable WB write misses are
+                     * no-write-allocate (no linefill, no hit beat) and are
+                     * sent through the write buffer / external write path. */
                     if (idx > 0)
                         multi_write_beat =
                             fb_fidelity.bus_cache_ldm_beat_cycles;
@@ -1087,7 +1086,35 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
         }
     }
 
-    /* Miss: evict victim; write back if dirty (into write buffer when on). */
+    /* Cacheable write-back write miss: no-write-allocate (real membench46
+     * cold/warm data).  The line is not allocated/filled; the store goes to
+     * the shared write buffer (or waits synchronously if depth=0) with
+     * bus_cache_write_miss_cycles service per scalar word. */
+    if (write) {
+        bus_misses++;
+        bus_cacheable_writes++;
+        uint32_t miss_cycles = fb_fidelity.bus_cache_write_miss_cycles;
+        if (wbuf_on && allow_wbuf && wbuf_can_enqueue) {
+            bus_wbuf_entry_t e;
+            memset(&e, 0, sizeof(e));
+            e.pa = phys;
+            e.mva = mva;
+            e.width = width ? width : 4u;
+            e.value = store_value;
+            e.kind = BUS_WB_KIND_STORE;
+            (void)bus_wbuf_enqueue(&e, miss_cycles, now);
+        } else if (wbuf_on) {
+            /* W=0 or synchronous access (MMIO path): keep FIFO ordering with
+             * earlier queued transactions and wait synchronously (even when
+             * miss_cycles==0, pending FIFO/BIU must still be respected). */
+            (void)bus_external_sync(miss_cycles, now);
+        } else if (miss_cycles) {
+            bus_add_cycles(miss_cycles);
+        }
+        return;
+    }
+
+    /* Read miss: evict victim; write back if dirty (into write buffer when on). */
     if (bus_valid[lru_way][idx] && bus_dirty[lru_way][idx])
         bus_writeback_line(lru_way, idx);
     bus_misses++;
@@ -1136,7 +1163,7 @@ void fidelity_bus_access(uint32_t phys, uint32_t width, int write)
 /* Complete bus/cache state for emulator snapshots.  Fixed-size POD layout
  * (host endianness, like the rest of Firebird's snapshot structs). */
 #define BUS_PERSIST_MAGIC 0x42555331u /* "BUS1" */
-#define BUS_PERSIST_VER   6u
+#define BUS_PERSIST_VER   7u
 
 typedef struct bus_persist {
     uint32_t magic;
@@ -1313,6 +1340,7 @@ static int bus_cfg_valid(const fidelity_config_t *c)
         c->bus_burst_setup_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->bus_burst_word_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST ||
+        c->bus_cache_write_miss_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST ||
         c->cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
         return 0;
@@ -1470,7 +1498,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              "wbuf_depth=%u wbuf_pend=%u wbuf_queued=%llu wbuf_stores=%llu wbuf_wbacks=%llu "
              "wbuf_done=%llu wbuf_full=%llu wbuf_conflicts=%llu wbuf_drains=%llu wbuf_wait_cyc=%llu "
              "burst_min=%u burst_setup=%u burst_word=%u burst_txns=%llu burst_words=%llu burst_cyc=%llu "
-             "hit_word=%u hit_half=%u hit_byte=%u ldm_beat=%u "
+             "hit_word=%u hit_half=%u hit_byte=%u ldm_beat=%u cmiss=%u "
              "pipe_model=%u pipe_branch=%u pipe_load=%u",
              fb_fidelity.bus_model, bus_line_words(), bus_ways(), bus_sets(),
              fb_fidelity.bus_cache_hit_cycles,
@@ -1516,6 +1544,7 @@ void fidelity_bus_snapshot(char *buf, size_t len)
              fb_fidelity.bus_cache_hit_half_cycles,
              fb_fidelity.bus_cache_hit_byte_cycles,
              fb_fidelity.bus_cache_ldm_beat_cycles,
+             fb_fidelity.bus_cache_write_miss_cycles,
              fb_fidelity.cpu_pipeline_model,
              fb_fidelity.cpu_taken_branch_cycles,
              fb_fidelity.cpu_load_use_cycles);

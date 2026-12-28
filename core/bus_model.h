@@ -75,11 +75,12 @@ void fidelity_bus_access_sync_mva(uint32_t phys, uint32_t mva,
                                   uint32_t width, int write);
 
 /* ARM926EJ-S write buffer / BIU timing-state model.
- * FIFO of buffered write transactions (uncached C=0,B=1 stores and dirty
- * write-back evictions) drained against the monotonic virtual CPU cycle
- * timeline from schedule.c.  Timing/state only: backing guest memory stays
- * coherent (no deferred DMA visibility yet).  Depth 0 keeps legacy
- * synchronous timing exactly.  `_drain` models MCR c7,c10,4. */
+ * FIFO of buffered write transactions (uncached C=0,B=1 stores, cacheable
+ * WB no-write-allocate write misses, and dirty write-back evictions)
+ * drained against the monotonic virtual CPU cycle timeline from
+ * schedule.c.  Timing/state only: backing guest memory stays coherent (no
+ * deferred DMA visibility yet).  Default depth 4 from real membench46 v4;
+ * depth 0 keeps legacy synchronous timing.  `_drain` models MCR c7,c10,4. */
 void fidelity_bus_write_buffer_drain(void);
 uint32_t fidelity_bus_write_buffer_pending(void);
 void fidelity_bus_scheduler_sync(void);

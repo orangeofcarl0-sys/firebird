@@ -92,8 +92,9 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
      * ~4.55 -> +1; scan linefill 18 reproduces 64 KiB scan 46.6 cycles/block
      * (pred 46) and stride hit/miss curves; uncached scalar read 17 (166.5
      * real vs 164 pred); same-value load+store gives uncached write 11
-     * (248.9 real vs 252 pred).  Cached store back-to-back remains on the
-     * legacy model (write-buffer calibration pending). */
+     * (248.9 real vs 252 pred).  Cached store write hits use only base
+     * plus STM beats; cold cached write misses are no-write-allocate and use
+     * bus_cache_write_miss_cycles via the write buffer (membench46 v1-v4). */
     cfg->bus_line_fill_cycles = 18;
     cfg->bus_line_writeback_cycles = 29;
     cfg->bus_uncached_read_cycles = 17;
@@ -101,9 +102,10 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_icache_line_words = 8;
     cfg->bus_icache_sets = 128;
     cfg->bus_icache_ways = 4;
-    /* Write buffer model defaults off (0) so round6 synchronous timing
-     * baseline is unchanged unless explicitly enabled. */
-    cfg->bus_write_buffer_depth = 0;
+    /* ARM926 write buffer: real membench46 v4 cold store-burst calibration
+     * fits a 4-entry FIFO (depth 4); set depth=0 to restore synchronous
+     * legacy timing. */
+    cfg->bus_write_buffer_depth = 4;
     /* LDM/STM burst timing default calibrated from real membench45; disable
      * with FB_FIDELITY_BUS_BURST_MIN_WORDS=0. */
     cfg->bus_burst_min_words = 4;
@@ -115,6 +117,7 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
     cfg->bus_cache_hit_half_cycles = 1;
     cfg->bus_cache_hit_byte_cycles = 1;
     cfg->bus_cache_ldm_beat_cycles = 1;
+    cfg->bus_cache_write_miss_cycles = 6;
     cfg->cpu_pipeline_model = 1;
     cfg->cpu_taken_branch_cycles = 2;
     cfg->cpu_load_use_cycles = 1;
@@ -317,6 +320,9 @@ void fidelity_init(void)
     fb_fidelity.bus_cache_ldm_beat_cycles = fidelity_env_u32(
         "FB_FIDELITY_BUS_LDM_BEAT_CYCLES",
         fb_fidelity.bus_cache_ldm_beat_cycles);
+    fb_fidelity.bus_cache_write_miss_cycles = fidelity_env_u32(
+        "FB_FIDELITY_BUS_CACHE_WRITE_MISS_CYCLES",
+        fb_fidelity.bus_cache_write_miss_cycles);
     fb_fidelity.cpu_pipeline_model = fidelity_env_u32(
         "FB_FIDELITY_CPU_PIPELINE_MODEL",
         fb_fidelity.cpu_pipeline_model);
@@ -348,6 +354,8 @@ void fidelity_init(void)
         fb_fidelity.bus_burst_word_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.bus_cache_ldm_beat_cycles > FIDELITY_MAX_CYCLE_COST)
         fb_fidelity.bus_cache_ldm_beat_cycles = FIDELITY_MAX_CYCLE_COST;
+    if (fb_fidelity.bus_cache_write_miss_cycles > FIDELITY_MAX_CYCLE_COST)
+        fb_fidelity.bus_cache_write_miss_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.cpu_taken_branch_cycles > FIDELITY_MAX_CYCLE_COST)
         fb_fidelity.cpu_taken_branch_cycles = FIDELITY_MAX_CYCLE_COST;
     if (fb_fidelity.cpu_load_use_cycles > FIDELITY_MAX_CYCLE_COST)
@@ -401,6 +409,7 @@ static int fidelity_bus_cfg_differs(const fidelity_config_t *a,
            a->bus_cache_hit_half_cycles != b->bus_cache_hit_half_cycles ||
            a->bus_cache_hit_byte_cycles != b->bus_cache_hit_byte_cycles ||
            a->bus_cache_ldm_beat_cycles != b->bus_cache_ldm_beat_cycles ||
+           a->bus_cache_write_miss_cycles != b->bus_cache_write_miss_cycles ||
            a->cpu_pipeline_model != b->cpu_pipeline_model ||
            a->cpu_taken_branch_cycles != b->cpu_taken_branch_cycles ||
            a->cpu_load_use_cycles != b->cpu_load_use_cycles;

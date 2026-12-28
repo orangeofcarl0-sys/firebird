@@ -82,7 +82,8 @@ typedef struct fidelity_config {
     uint32_t bus_icache_sets;        /* default 128 (16 KiB / 4-way / 32 B) */
     uint32_t bus_icache_ways;        /* default 4 */
     /* ARM926 write buffer FIFO depth (entries; 0=off/legacy synchronous).
-     * Architectural depth is not documented by ARM; configurable, max 32. */
+     * Default 4 fitted from real membench46 v4 cold write-miss store bursts
+     * (4-entry FIFO, ~6.22 cycles/store); configurable, max 32. */
     uint32_t bus_write_buffer_depth;
     /* Multi-register LDM/STM external burst timing for non-cacheable memory.
      * Real-device membench45 v2/v3 on Classic OS4.54.48 (120 MHz CPU)
@@ -112,9 +113,16 @@ typedef struct fidelity_config {
      * LDM beat is charged for every matched word after the first (including
      * a new-line miss word which also pays linefill); STM beat is charged
      * only on WB cache write hits (write-through path and write miss do not
-     * add it; current write-miss path still write-allocates as a documented
-     * residual vs real hardware). */
+     * add it; WB write misses are no-write-allocate and use
+     * bus_cache_write_miss_cycles via the write buffer path). */
     uint32_t bus_cache_ldm_beat_cycles;  /* default 1 */
+    /* Service interval per scalar word for a cacheable write-back write
+     * miss (no-write-allocate): the store is sent to the write buffer /
+     * external write path instead of allocating a cache line.  Real
+     * membench46 v4 cold burst data (8..2048 stores) fits a 4-entry write
+     * buffer with ~6.22 cycles/store service (depth 4 default in
+     * bus_write_buffer_depth); default 6 documented with ~0.22 residual. */
+    uint32_t bus_cache_write_miss_cycles; /* default 6 */
     /* ARM926EJ-S 5-stage pipeline timing hazards.  Only active when
      * bus_model=1; 0 restores the legacy 1 cycle/instruction model.
      * cpu_taken_branch_cycles=2 is the refill penalty on top of the 1-cycle
