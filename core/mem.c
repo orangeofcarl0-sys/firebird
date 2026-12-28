@@ -119,6 +119,13 @@ void memory_fidelity_setup(void) {
         }
     }
     if (fb_fidelity.bus_model) {
+        /* Register platform RAM/ROM ranges so LDM/STM burst timing and
+         * cacheable multi beats apply to memory, not MMIO register windows. */
+        fidelity_bus_clear_ram_ranges();
+        for (int a = 0; a < (int)(sizeof(mem_areas)/sizeof(*mem_areas)); a++) {
+            if (mem_areas[a].size)
+                fidelity_bus_add_ram_range(mem_areas[a].base, mem_areas[a].size);
+        }
         /* Bus/cache model needs to see every RAM data access.  Set read and
          * write action bits for all mapped RAM pages.  ROM/SRAM/SDRAM are
          * covered; MMIO registers go through the map tables instead. */

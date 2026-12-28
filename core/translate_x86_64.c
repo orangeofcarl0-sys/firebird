@@ -417,6 +417,7 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
     uint32_t pc = start_pc;
     uint32_t *insnp = start_insnp;
     uint32_t prev_load_mask = 0;
+    int first_insn = 1;
     int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
     uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
     uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
@@ -493,8 +494,13 @@ void translate(uint32_t start_pc, uint32_t *start_insnp) {
         emit_byte(0);
         cond_jmp_offset = out;
 no_condition:
-        if (pipe_on && load_use && prev_load_mask && pinfo.valid &&
-            (pinfo.use_mask & prev_load_mask))
+        /* Within a block the previous instruction is known statically; at
+         * block entry r14d may carry the load mask across a fallback/JIT/
+         * page/CPU-slice seam, so always test the first instruction's uses
+         * against the runtime state (zero after taken branches). */
+        if (pipe_on && load_use && pinfo.valid && pinfo.use_mask &&
+            (prev_load_mask ? ((pinfo.use_mask & prev_load_mask) != 0)
+                            : first_insn))
             emit_pipe_hazard_check(pinfo.use_mask, load_use);
         if (pipe_on) {
             if (pinfo.valid && pinfo.load_mask)
@@ -1155,6 +1161,7 @@ data_proc_done:
             else
                 prev_load_mask = 0;
         }
+        first_insn = 0;
         RAM_FLAGS(insnp) |= (RF_CODE_TRANSLATED | next_index << RFS_TRANSLATION_INDEX);
         pc += 4;
         insnp++;

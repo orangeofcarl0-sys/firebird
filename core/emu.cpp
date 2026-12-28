@@ -14,6 +14,7 @@
 #include "emu.h"
 #include "fidelity.h"
 #include "bus_model.h"
+#include "cpu_pipe.h"
 #include "translate.h"
 #include "debug.h"
 #include "mmu.h"
@@ -110,6 +111,7 @@ void error(const char *fmt, ...) {
 void return_to_loop()
 {
     fidelity_bus_burst_abort();
+    cpu_pipe_reset_state();
     emu_longjmp(restart_after_exception);
 }
 
@@ -249,6 +251,7 @@ static void emu_reset()
     pace_next_wall_us = 0;
 
     fidelity_bus_reset();
+    cpu_pipe_reset_state();
     memory_reset();
 }
 

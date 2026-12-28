@@ -33,6 +33,8 @@ translation_enter: .global translation_enter
     push    %r14
     push    %r15
     mov     %rsp, in_translation_rsp(%rip)
+    movl    cpu_pipe_fallback_prev_load(%rip), %r14d
+    movl    $0, cpu_pipe_thumb_prev_load(%rip)
 
     lea     arm(%rip), %rbx
     lea     cycle_count_delta(%rip), %r15
@@ -80,13 +82,13 @@ addr_ok:
     mov     %rax, %rcx
     sub     TRANS_START_PTR(%rdx), %rcx
     mov     TRANS_JUMP_TABLE(%rdx), %rdx
-    xor     %r14d, %r14d      // entry boundary: no preceding load hazard
     jmp     *(%rdx, %rcx, 2)
     //That is the same as
     //shr    $2, %rcx
     //jmp    *(%rdx, %rcx, 8)
 
 return:
+    movl    %r14d, cpu_pipe_fallback_prev_load(%rip)
     lea     in_translation_rsp(%rip), %r8
     movq    $0, (%r8)
     pop     %r15

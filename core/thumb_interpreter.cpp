@@ -89,7 +89,6 @@ void cpu_thumb_loop() {
         load_use = FIDELITY_MAX_CYCLE_COST;
     if (branch_pen > FIDELITY_MAX_CYCLE_COST)
         branch_pen = FIDELITY_MAX_CYCLE_COST;
-    uint32_t thumb_prev_load = 0;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 2) {
         uint16_t *insnp = (uint16_t*) read_instruction(arm.reg[15] & ~1);
         uint16_t insn = *insnp;
@@ -107,8 +106,10 @@ void cpu_thumb_loop() {
             enter_debugger:
             uint32_t pc = arm.reg[15];
             debugger(DBG_EXEC_BREAKPOINT, 0);
-            if(arm.reg[15] != pc)
+            if(arm.reg[15] != pc) {
+                cpu_pipe_reset_state();
                 continue; // Debugger changed PC
+            }
         }
 
         arm.reg[15] += 2;
@@ -116,11 +117,11 @@ void cpu_thumb_loop() {
         cpu_pipe_info_t tp;
         if (pipe_on) {
             cpu_pipe_thumb_decode(insn, &tp);
-            if (tp.valid && load_use && (tp.use_mask & thumb_prev_load))
+            if (tp.valid && load_use && (tp.use_mask & cpu_pipe_thumb_prev_load))
                 cycle_count_delta += (int)load_use;
-            thumb_prev_load = tp.valid ? tp.load_mask : 0u;
+            cpu_pipe_thumb_prev_load = tp.valid ? tp.load_mask : 0u;
         } else {
-            thumb_prev_load = 0u;
+            cpu_pipe_thumb_prev_load = 0u;
         }
 
 #define CASE_x2(base) case base: case base+1
@@ -247,7 +248,7 @@ void cpu_thumb_loop() {
                         arm.reg[15] = target & ~1;
                         if (pipe_on)
                             cycle_count_delta += (int)branch_pen;
-                        thumb_prev_load = 0;
+                        cpu_pipe_thumb_prev_load = 0;
                         if (!(target & 1)) {
                             arm.cpsr_low28 &= ~0x20;
                             arm.reg[13] = addr;

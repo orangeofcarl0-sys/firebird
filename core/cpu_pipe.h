@@ -25,6 +25,16 @@ typedef struct cpu_pipe_info {
 void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out);
 void cpu_pipe_thumb_decode(uint16_t insn, cpu_pipe_info_t *out);
 
+/* ARM condition-code evaluation using the individual CPSR flag bits. */
+int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v);
+
+/* Runtime load-use state for the non-JIT ARM fallback path and the Thumb
+ * interpreter (the x86_64 JIT keeps its state in %r14d).  Reset on mode
+ * switches/exceptions and at JIT entry. */
+extern uint32_t cpu_pipe_fallback_prev_load;
+extern uint32_t cpu_pipe_thumb_prev_load;
+void cpu_pipe_reset_state(void);
+
 #ifdef __cplusplus
 }
 #endif

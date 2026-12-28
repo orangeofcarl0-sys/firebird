@@ -20,12 +20,20 @@
 #include "translate.h"
 #include "fidelity.h"
 #include "bus_model.h"
+#include "cpu_pipe.h"
 
 // Global CPU state
 struct arm_state arm;
 
 void cpu_arm_loop()
 {
+    int pipe_on = fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model;
+    uint32_t load_use = fb_fidelity.cpu_load_use_cycles;
+    uint32_t branch_pen = fb_fidelity.cpu_taken_branch_cycles;
+    if (load_use > FIDELITY_MAX_CYCLE_COST)
+        load_use = FIDELITY_MAX_CYCLE_COST;
+    if (branch_pen > FIDELITY_MAX_CYCLE_COST)
+        branch_pen = FIDELITY_MAX_CYCLE_COST;
     while (!exiting && cycle_count_delta < 0 && current_instr_size == 4)
     {
         arm.reg[15] &= ~0x3; // Align PC
@@ -82,8 +90,10 @@ void cpu_arm_loop()
                 enter_debugger:
                 uint32_t pc = arm.reg[15];
                 debugger(DBG_EXEC_BREAKPOINT, 0);
-                if(arm.reg[15] != pc)
+                if(arm.reg[15] != pc) {
+                    cpu_pipe_reset_state();
                     continue; // Debugger changed PC
+                }
             }
         }
 #ifndef NO_TRANSLATION
@@ -106,6 +116,23 @@ void cpu_arm_loop()
 
         arm.reg[15] += 4; // Increment now to account for the pipeline
         ++cycle_count_delta;
+        if (pipe_on) {
+            uint32_t raw = p->raw;
+            uint32_t cond = raw >> 28;
+            int passed = cpu_pipe_arm_cond_passed(cond,
+                arm.cpsr_n, arm.cpsr_z, arm.cpsr_c, arm.cpsr_v);
+            cpu_pipe_info_t pi;
+            cpu_pipe_arm_decode(raw, &pi);
+            if (passed && pi.valid && load_use &&
+                (pi.use_mask & cpu_pipe_fallback_prev_load))
+                cycle_count_delta += (int)load_use;
+            if (passed && pi.is_branch && branch_pen)
+                cycle_count_delta += (int)branch_pen;
+            if (passed && pi.valid && pi.load_mask && !pi.is_branch)
+                cpu_pipe_fallback_prev_load = pi.load_mask;
+            else
+                cpu_pipe_fallback_prev_load = 0;
+        }
         do_arm_instruction(*p);
     }
 }
@@ -264,6 +291,7 @@ static const constexpr uint8_t exc_flags[] = {
 
 void cpu_exception(int type)
 {
+    cpu_pipe_reset_state();
     /* Switch mode, disable interrupts */
     uint32_t old_cpsr = get_cpsr();
     set_cpsr_full((old_cpsr & ~0x3F) | exc_flags[type]);
@@ -465,6 +493,7 @@ void cpu_reset()
     arm.control = 0x00050078;
     arm.cpsr_low28 = MODE_SVC | 0xC0;
     cpu_events &= EVENT_DEBUG_STEP;
+    cpu_pipe_reset_state();
 
     addr_cache_flush();
     flush_translations();
@@ -473,11 +502,19 @@ void cpu_reset()
 bool cpu_resume(const emu_snapshot *s)
 {
     return snapshot_read(s, &arm, sizeof(arm))
-           && snapshot_read(s, &cpu_events, sizeof(cpu_events));
+           && snapshot_read(s, &cpu_events, sizeof(cpu_events))
+           && snapshot_read(s, &cpu_pipe_fallback_prev_load,
+                            sizeof(cpu_pipe_fallback_prev_load))
+           && snapshot_read(s, &cpu_pipe_thumb_prev_load,
+                            sizeof(cpu_pipe_thumb_prev_load));
 }
 
 bool cpu_suspend(emu_snapshot *s)
 {
     return snapshot_write(s, &arm, sizeof(arm))
-           && snapshot_write(s, &cpu_events, sizeof(cpu_events));
+           && snapshot_write(s, &cpu_events, sizeof(cpu_events))
+           && snapshot_write(s, &cpu_pipe_fallback_prev_load,
+                             sizeof(cpu_pipe_fallback_prev_load))
+           && snapshot_write(s, &cpu_pipe_thumb_prev_load,
+                             sizeof(cpu_pipe_thumb_prev_load));
 }

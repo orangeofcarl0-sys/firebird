@@ -92,6 +92,42 @@ static int bus_multi_started;
 /* Cacheable LDM context: per-register sequential cache beats after the first. */
 static int bus_multi_cacheable;
 static uint32_t bus_multi_index;
+static uint32_t bus_multi_start_phys;
+
+/* Platform RAM/ROM ranges (set by mem.c).  Empty = unconfigured (legacy). */
+#define BUS_MAX_RAM_RANGES 8u
+static uint32_t bus_ram_base[BUS_MAX_RAM_RANGES];
+static uint32_t bus_ram_size[BUS_MAX_RAM_RANGES];
+static uint32_t bus_ram_range_count;
+
+void fidelity_bus_clear_ram_ranges(void)
+{
+    bus_ram_range_count = 0;
+}
+
+void fidelity_bus_add_ram_range(uint32_t base, uint32_t size)
+{
+    if (!size || bus_ram_range_count >= BUS_MAX_RAM_RANGES)
+        return;
+    bus_ram_base[bus_ram_range_count] = base;
+    bus_ram_size[bus_ram_range_count] = size;
+    bus_ram_range_count++;
+}
+
+static int bus_addr_in_ram(uint32_t addr, uint32_t size)
+{
+    if (!bus_ram_range_count)
+        return 1;
+    uint64_t lo_req = addr;
+    uint64_t hi_req = lo_req + size;
+    for (uint32_t i = 0; i < bus_ram_range_count; i++) {
+        uint64_t lo = bus_ram_base[i];
+        uint64_t hi = lo + bus_ram_size[i];
+        if (lo_req >= lo && hi_req <= hi)
+            return 1;
+    }
+    return 0;
+}
 
 extern uint64_t sched_cpu_time_now(void);
 #if defined(__GNUC__)
@@ -374,6 +410,7 @@ void fidelity_bus_reset(void)
     bus_multi_started = 0;
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
+    bus_multi_start_phys = 0;
     fidelity_bus_cache_invalidate();
     fidelity_bus_icache_invalidate();
 }
@@ -697,6 +734,7 @@ FIDELITY_SYSVABI void fidelity_bus_burst_end(void)
     bus_multi_started = 0;
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
+    bus_multi_start_phys = 0;
 }
 
 FIDELITY_SYSVABI void fidelity_bus_burst_abort(void)
@@ -743,6 +781,7 @@ FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
             return;
         bus_multi_cacheable = 1;
         bus_multi_index = 0;
+    bus_multi_start_phys = 0;
         bus_multi_remaining = count;
         bus_multi_next_mva = mva;
         bus_multi_write = 0;
@@ -848,13 +887,28 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
     if (!fb_fidelity.bus_model)
         return;
     if (bus_multi_remaining) {
-        if (write == bus_multi_write && mva == bus_multi_next_mva) {
+        int match = (width == 4u) && write == bus_multi_write &&
+                    mva == bus_multi_next_mva;
+        /* RAM/ROM eligibility is checked on the translated physical address
+         * of the first word: MVA may be remapped (e.g. high VA -> SDRAM or
+         * SDRAM-looking VA -> MMIO) and must not decide the range. */
+        if (match && bus_multi_index == 0 &&
+            !bus_addr_in_ram(phys, bus_multi_remaining * 4u))
+            match = 0;
+        if (match && bus_multi_index > 0) {
+            if ((uint64_t)phys !=
+                (uint64_t)bus_multi_start_phys + 4ULL * bus_multi_index)
+                match = 0; /* physical discontinuity / alias: stop burst */
+        }
+        if (match) {
+            uint32_t idx = bus_multi_index++;
+            if (idx == 0)
+                bus_multi_start_phys = phys;
+            bus_multi_remaining--;
+            bus_multi_next_mva += 4u;
             if (bus_multi_cacheable) {
-                uint32_t idx = bus_multi_index++;
                 uint32_t beat = (!write && idx > 0)
                     ? fb_fidelity.bus_cache_ldm_beat_cycles : 0u;
-                bus_multi_remaining--;
-                bus_multi_next_mva += 4u;
                 if (!bus_multi_remaining)
                     fidelity_bus_burst_end();
                 if (beat)
@@ -887,16 +941,14 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
                     bus_burst_txns++;
                 bus_burst_words++;
                 bus_burst_cycles_total += want;
-                bus_multi_remaining--;
-                bus_multi_next_mva += 4u;
                 if (!bus_multi_remaining)
                     fidelity_bus_burst_end();
                 return;
             }
         } else {
-            /* Unexpected access order/address/direction: stop suppressing.
-             * Words already accessed keep their charged beats; this access and
-             * any remaining words use the normal per-word model. */
+            /* Unexpected access order/width/address/physical alias: stop
+             * suppressing.  Words already accessed keep their charged beats;
+             * this access and any remaining words use per-word model. */
             fidelity_bus_burst_end();
         }
     }
@@ -1335,6 +1387,7 @@ int fidelity_bus_state_load(const void *buf, size_t len)
     bus_multi_started = 0;
     bus_multi_cacheable = 0;
     bus_multi_index = 0;
+    bus_multi_start_phys = 0;
     /* Rebase external-bus deadlines onto the post-restore scheduler baseline
      * (emu_loop restarts local scheduler time at zero). */
     bus_clock_cycles = 0;

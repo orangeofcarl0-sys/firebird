@@ -31,6 +31,12 @@ void fidelity_bus_mmu_map(uint32_t phys, uint32_t size,
 void fidelity_bus_mmu_map_va(uint32_t va, uint32_t size,
                              int cacheable, int bufferable);
 void fidelity_bus_mmu_map_va_1k(uint32_t va, int cacheable, int bufferable);
+/* Physical RAM/ROM regions eligible for LDM/STM burst coalescing and
+ * cacheable multi-register beats.  MMIO windows outside these ranges keep
+ * per-word device timing.  With no ranges registered (standalone tests or
+ * before memory init), all mapped pages are treated as RAM. */
+void fidelity_bus_clear_ram_ranges(void);
+void fidelity_bus_add_ram_range(uint32_t base, uint32_t size);
 void fidelity_bus_mmu_set_default(int cacheable, int bufferable);
 void fidelity_bus_cache_invalidate(void);
 void fidelity_bus_cache_clean(void);

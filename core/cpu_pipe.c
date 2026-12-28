@@ -4,16 +4,62 @@
 
 static inline uint32_t rbit(unsigned r)
 {
-    return (r & 15u) ? (1u << (r & 15u)) : 0u;
+    return 1u << (r & 15u);
+}
+
+uint32_t cpu_pipe_fallback_prev_load;
+uint32_t cpu_pipe_thumb_prev_load;
+
+void cpu_pipe_reset_state(void)
+{
+    cpu_pipe_fallback_prev_load = 0;
+    cpu_pipe_thumb_prev_load = 0;
+}
+
+int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v)
+{
+    int invert = (int)(cond & 1u);
+    int r;
+    switch ((cond >> 1) & 7u) {
+        case 0: r = z; break;              /* EQ / NE */
+        case 1: r = c; break;              /* CS / CC */
+        case 2: r = n; break;              /* MI / PL */
+        case 3: r = v; break;              /* VS / VC */
+        case 4: r = c && !z; break;        /* HI / LS */
+        case 5: r = (n == v); break;       /* GE / LT */
+        case 6: r = !z && (n == v); break; /* GT / LE */
+        default: return 1;                 /* AL (and 0xF special/uncond) */
+    }
+    return invert ? !r : r;
 }
 
 void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
 {
     memset(out, 0, sizeof(*out));
 
-    /* SWP / SWPB (disabled in JIT but decoded for completeness). */
+    /* cond=1111 special encodings (ARMv5): PLD is a no-op hint (not a
+     * branch); BLX immediate is an unconditional branch; other cond=15
+     * encodings are undefined and left invalid. */
+    if ((insn >> 28) == 0xFu) {
+        if ((insn & 0xFD70F000u) == 0xF550F000u) {
+            out->valid = 1;
+            return;
+        }
+        if ((insn & 0xFE000000u) == 0xFA000000u) {
+            out->valid = 1;
+            out->is_branch = 1;
+            out->branch_uncond = 1;
+            return;
+        }
+        return;
+    }
+
+    /* SWP / SWPB (disabled in JIT but decoded for fallback/interpreters). */
     if ((insn & 0x0FB00FF0u) == 0x01000090u) {
+        unsigned data = (insn >> 12) & 15u;
         out->use_mask = rbit((insn >> 16) & 15u) | rbit(insn & 15u);
+        if (data < 15u)
+            out->load_mask = rbit(data);
         out->valid = 1;
         return;
     }
@@ -90,6 +136,13 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
                     use |= rbit((insn >> 8) & 15u);
             }
             out->use_mask = use;
+            /* Data-processing writes to PC (e.g. MOV pc,lr / ADD pc,pc,rm)
+             * are indirect branches; TST/TEQ/CMP/CMN never write Rd. */
+            if (((insn >> 12) & 15u) == 15u &&
+                op != 8 && op != 9 && op != 10 && op != 11) {
+                out->is_branch = 1;
+                out->branch_uncond = ((insn >> 28) == 0xEu);
+            }
             out->valid = 1;
             return;
         }
@@ -123,8 +176,8 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
         int is_load = (insn & (1u << 20)) != 0;
         unsigned base = (insn >> 16) & 15u;
         uint32_t list = insn & 0xFFFFu;
-        if (insn & (1u << 22)) /* S-bit / exception return: JIT unimpl */
-            return;
+        /* S-bit (bit22) LDM/STM^ changes user-bank/exception return but the
+         * GPR use/load masks and PC-load branch semantics stay the same. */
         if (is_load) {
             out->use_mask = rbit(base);
             out->load_mask = list & 0x7FFFu; /* PC load is a branch */
