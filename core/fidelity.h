@@ -98,16 +98,22 @@ typedef struct fidelity_config {
      * scalar word load-use latency is modeled by cpu_load_use_cycles, while
      * byte/half loads show ~+1 cycle per load in real membench45 v2/v3
      * (word 3.64, half 4.57, byte 4.54 cycles/load); defaults 0/1/1.
-     * Cached store hits keep using bus_cache_hit_cycles. */
+     * Cached scalar store hits use only bus_cache_hit_cycles; warm
+     * multi-register STM hits additionally charge the beat field below. */
     uint32_t bus_cache_hit_word_cycles;  /* default 0 */
     uint32_t bus_cache_hit_half_cycles;  /* default 1 */
     uint32_t bus_cache_hit_byte_cycles;  /* default 1 */
-    /* Extra CPU cycles per register after the first for cacheable LDM
-     * multi-register reads (ARM926 sequential cache beats).  Gated like the
-     * uncached burst by bus_burst_min_words (count >= min_words; min_words=0
-     * disables all multi-register modeling), and charged for every matched
-     * word after the first inside the cacheable LDM context, including a word
-     * that starts a new cache line (which also pays its linefill). */
+    /* Extra CPU cycles per register after the first for multi-register
+     * cached transfers: cacheable LDM reads and cacheable STM write hits
+     * (ARM926 sequential cache beats; real membench46 shows warm scalar
+     * store hits base-only while warm STM2/4/8 add count-1 beats).  min_words=0
+     * disables all multi-register modeling; cacheable LDM requires
+     * count >= bus_burst_min_words, cacheable STM requires count >= 2.
+     * LDM beat is charged for every matched word after the first (including
+     * a new-line miss word which also pays linefill); STM beat is charged
+     * only on WB cache write hits (write-through path and write miss do not
+     * add it; current write-miss path still write-allocates as a documented
+     * residual vs real hardware). */
     uint32_t bus_cache_ldm_beat_cycles;  /* default 1 */
     /* ARM926EJ-S 5-stage pipeline timing hazards.  Only active when
      * bus_model=1; 0 restores the legacy 1 cycle/instruction model.

@@ -89,7 +89,8 @@ static uint64_t bus_multi_cycles_left;
 static uint32_t bus_multi_setup_cycles;
 static uint32_t bus_multi_word_cycles;
 static int bus_multi_started;
-/* Cacheable LDM context: per-register sequential cache beats after the first. */
+/* Cacheable LDM/STM context: per-register sequential cache beats after the
+ * first (LDM read beats; STM write beats only on WB cache hits). */
 static int bus_multi_cacheable;
 static uint32_t bus_multi_index;
 static uint32_t bus_multi_start_phys;
@@ -752,8 +753,6 @@ FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
     if (!fb_fidelity.bus_model || !count || count > 16u)
         return;
     uint32_t min_words = fb_fidelity.bus_burst_min_words;
-    if (!min_words || count < min_words)
-        return;
     uint64_t end64 = (uint64_t)mva + (uint64_t)count * 4u;
     if (end64 > 0x100000000ULL)
         return;
@@ -773,20 +772,28 @@ FIDELITY_SYSVABI void fidelity_bus_burst_begin(uint32_t mva,
     int mem_bufferable = (attr & BUS_MAP_BUF) != 0;
     int cacheable = mmu_on && mem_cacheable && (arm.control & 4);
     if (cacheable) {
-        /* Cacheable STM keeps per-word store timing; cacheable LDM (count >=
-         * min_words, like the uncached burst gate) keeps per-word cache/fill
-         * handling and tracks the multi-register context so sequential beats
-         * after the first word can be charged. */
-        if (write)
-            return;
-        bus_multi_cacheable = 1;
-        bus_multi_index = 0;
-    bus_multi_start_phys = 0;
-        bus_multi_remaining = count;
-        bus_multi_next_mva = mva;
-        bus_multi_write = 0;
+        /* Cacheable LDM reads (count >= bus_burst_min_words) and cacheable
+         * STM writes (count >= 2; real membench46 warm STM2 already shows
+         * base+1 beat) keep per-word cache/fill handling and track the
+         * multi-register context so cached-hit beats after the first word
+         * can be charged.  min_words=0 disables all multi-register modeling.
+         * NOTE: real hardware does not write-allocate on cacheable write
+         * misses, but this model's miss path still allocates a dirty line and
+         * charges linefill (documented residual). */
+        int stm_ok = write && min_words != 0u && count >= 2u;
+        int ldm_ok = !write && min_words != 0u && count >= min_words;
+        if (stm_ok || ldm_ok) {
+            bus_multi_cacheable = 1;
+            bus_multi_index = 0;
+            bus_multi_start_phys = 0;
+            bus_multi_remaining = count;
+            bus_multi_next_mva = mva;
+            bus_multi_write = write;
+        }
         return;
     }
+    if (!min_words || count < min_words)
+        return;
     /* Bufferable STM with an active write buffer keeps per-word entries so
      * store data/FIFO ordering semantics stay intact (real hardware STM
      * write-buffer decomposition is UNVERIFIED). */
@@ -886,6 +893,7 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
 {
     if (!fb_fidelity.bus_model)
         return;
+    uint32_t multi_write_beat = 0;
     if (bus_multi_remaining) {
         int match = (width == 4u) && write == bus_multi_write &&
                     mva == bus_multi_next_mva;
@@ -907,12 +915,24 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
             bus_multi_remaining--;
             bus_multi_next_mva += 4u;
             if (bus_multi_cacheable) {
-                uint32_t beat = (!write && idx > 0)
-                    ? fb_fidelity.bus_cache_ldm_beat_cycles : 0u;
-                if (!bus_multi_remaining)
-                    fidelity_bus_burst_end();
-                if (beat)
-                    bus_add_cycles(beat);
+                if (!write) {
+                    uint32_t beat = (idx > 0)
+                        ? fb_fidelity.bus_cache_ldm_beat_cycles : 0u;
+                    if (!bus_multi_remaining)
+                        fidelity_bus_burst_end();
+                    if (beat)
+                        bus_add_cycles(beat);
+                } else {
+                    /* Cached store hit beats are charged in the write-hit
+                     * branch only.  Write misses keep the current model's
+                     * write-allocate/fill miss path without a cache beat
+                     * (real hardware no-write-allocate remains a residual). */
+                    if (idx > 0)
+                        multi_write_beat =
+                            fb_fidelity.bus_cache_ldm_beat_cycles;
+                    if (!bus_multi_remaining)
+                        fidelity_bus_burst_end();
+                }
                 /* Fall through to the normal per-word cacheable path. */
             } else {
                 int first = !bus_multi_started;
@@ -1048,9 +1068,10 @@ static void bus_access_impl(uint32_t phys, uint32_t mva,
             if (write) {
                 bus_dirty[way][idx] = 1;
                 bus_cacheable_writes++;
-                /* Cached store hits stay on the legacy base cost until an
-                 * isolated cached-store probe calibrates them. */
-                bus_add_cycles(fb_fidelity.bus_cache_hit_cycles);
+                /* Cached scalar store hits add only the legacy base cost;
+                 * warm multi-register STM hits add (count-1) beats. */
+                bus_add_cycles(fb_fidelity.bus_cache_hit_cycles +
+                               multi_write_beat);
             } else {
                 bus_cacheable_reads++;
                 bus_add_cycles(bus_read_hit_cycles(width));
