@@ -167,6 +167,11 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
             out->use_mask = rbit(insn & 15u);
             out->valid = 1;
             return;
+        } else if ((insn & 0x0D900000u) == 0x01000000u) {
+            /* Unmatched misc-space encoding: ARM interpreter reaches
+             * undefined_instruction(); keep invalid so fallback does not
+             * charge branch/load-use metadata on top of exception refill. */
+            return;
         } else {
             /* Data processing: (bits27:26=00, bit25 I). */
             int op = (int)((insn >> 21) & 15u);
@@ -192,6 +197,13 @@ void cpu_pipe_arm_decode(uint32_t insn, cpu_pipe_info_t *out)
             return;
         }
     }
+
+    /* Permanent undefined instruction space (UDF): must be rejected before
+     * the single-data-transfer decoder would misclassify it (e.g.
+     * 0xE7FFFFF0 looks like LDR PC,[PC,r0] but ARM interpreter treats it
+     * as undefined_instruction()). */
+    if ((insn & 0x0FF000F0u) == 0x07F000F0u)
+        return;
 
     /* Single data transfer LDR/STR/LDRB/STRB (bits27:26=01). */
     if ((insn & 0x0C000000u) == 0x04000000u) {
