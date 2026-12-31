@@ -49,6 +49,46 @@ struct pending_key {
 };
 static std::vector<pending_key> pending_keys;
 
+/* Deterministic virtual-tick key/perf instrumentation for local timing
+ * experiments: control_poll() runs once per 10ms virtual throttle tick. */
+struct vtap_key {
+    int row, col;
+    unsigned long long due_tick;
+};
+static std::vector<vtap_key> vtap_keys;
+static unsigned long long control_tick = 0;
+static bool run_pending = false;
+static unsigned long long run_target_tick = 0;
+static bool perf_tick_pending = false;
+static unsigned long long perf_tick_due = 0;
+static bool tapwait_active = false;
+static unsigned long long tapwait_min_tick = 0;
+static unsigned long long tapwait_start_tick = 0;
+static unsigned long long tapwait_idle_pc = 0;
+static int tapwait_idle_count = 0;
+static bool synctick_active = false;
+static unsigned long long synctick_mod = 100;
+static bool synctap_pending = false;
+static unsigned long long synctap_mod = 0;
+static int synctap_row = 0, synctap_col = 0, synctap_hold = 0;
+static int synctap_min_ticks = 0;
+static unsigned synctap_idle_pc = 0;
+
+static void control_begin_tapwait(int row, int col, int hold,
+                                  int min_ticks, unsigned idle_pc)
+{
+    perf_insn_count = 0;
+    perf_extra_cycles = 0;
+    perf_uncached_reads = 0;
+    ::keypad_set_key(row, col, true);
+    vtap_keys.push_back({row, col, control_tick + (unsigned)hold});
+    tapwait_active = true;
+    tapwait_min_tick = control_tick + (unsigned)min_ticks;
+    tapwait_start_tick = control_tick;
+    tapwait_idle_pc = idle_pc;
+    tapwait_idle_count = 0;
+}
+
 static std::vector<uint8_t> boot2_image;
 static uint32_t boot2_base = 0x11800000;
 static bool patch_wipe = false;
@@ -110,6 +150,45 @@ static void dump_screen_ppm(const char *path)
     control_reply("OK screen\n");
 }
 
+static uint64_t fnv1a64_update(uint64_t h, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < len; i++) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static uint64_t screen_fnv64(void)
+{
+    static uint16_t fb[320 * 240];
+    lcd_cx_draw_frame(fb);
+    return fnv1a64_update(1469598103934665603ULL, fb, sizeof(fb));
+}
+
+static void json_escape(const char *src, std::string &out)
+{
+    out.clear();
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        switch (*p) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (*p < 0x20) {
+                char tmp[8];
+                snprintf(tmp, sizeof(tmp), "\\u%04x", *p);
+                out += tmp;
+            } else {
+                out += (char)*p;
+            }
+        }
+    }
+}
+
 static void control_handle_line(const std::string &line)
 {
     int row, col, ms;
@@ -131,6 +210,12 @@ static void control_handle_line(const std::string &line)
             if (n == 2)
                 ms = 120;
             if (row >= 0 && row < 8 && col >= 0 && col < 11) {
+                /* Local perf instrumentation: reset counters at the exact
+                 * moment the key event is delivered so idle time between the
+                 * host's perfreset and tap commands is not included. */
+                perf_insn_count = 0;
+                perf_extra_cycles = 0;
+                perf_uncached_reads = 0;
                 ::keypad_set_key(row, col, true);
                 pending_keys.push_back({row, col,
                     std::chrono::steady_clock::now() + std::chrono::milliseconds(ms)});
@@ -163,6 +248,9 @@ static void control_handle_line(const std::string &line)
             dump_screen_ppm(path);
         else
             control_reply("ERR args\n");
+    } else if (line == "screen-hash") {
+        control_reply("SCREENHASH fnv64=%016llx\n",
+                      (unsigned long long)screen_fnv64());
     } else if (line.rfind("fbraw ", 0) == 0) {
         uint32_t control, upbase, lpbase, fb, int_mask;
         lcd_debug_info(&control, &upbase, &lpbase, &fb, &int_mask);
@@ -311,6 +399,18 @@ static void control_handle_line(const std::string &line)
             bool ok = emu_suspend(path.c_str());
             control_reply("OK savesnap %d\n", ok ? 1 : 0);
         }
+    } else if (line == "loadsnap" || line.rfind("loadsnap ", 0) == 0) {
+        std::string path = (line.size() > 9) ? line.substr(9) : std::string();
+        size_t first = path.find_first_not_of(" \t");
+        path = (first == std::string::npos) ? std::string() : path.substr(first);
+        while (!path.empty() && (path.back() == ' ' || path.back() == '\t'))
+            path.pop_back();
+        if (path.empty()) {
+            control_reply("ERR args\n");
+        } else {
+            bool ok = emu_load_snapshot(path.c_str());
+            control_reply("OK loadsnap %d\n", ok ? 1 : 0);
+        }
     } else if (line == "pmuinfo") {
         control_reply("PMU clocks_load=%08x clocks=%08x wake=%08x disable=%08x disable2=%08x on_irq=%d suspect=%u last_suspect=%08x\n",
                       pmu.clocks_load, pmu.clocks, pmu.wake_mask,
@@ -383,6 +483,65 @@ static void control_handle_line(const std::string &line)
         control_reply("OK apd\n");
     } else if (line == "status") {
         control_reply("PC=%08x CPSR=%08x\n", arm.reg[15], get_cpsr());
+    } else if (line == "regs") {
+        control_reply(
+            "REGS r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x r5=%08x r6=%08x r7=%08x "
+            "r8=%08x r9=%08x r10=%08x r11=%08x r12=%08x r13=%08x r14=%08x r15=%08x "
+            "cpsr=%08x spsr=%08x mode=%02x thumb=%d\n",
+            arm.reg[0], arm.reg[1], arm.reg[2], arm.reg[3],
+            arm.reg[4], arm.reg[5], arm.reg[6], arm.reg[7],
+            arm.reg[8], arm.reg[9], arm.reg[10], arm.reg[11],
+            arm.reg[12], arm.reg[13], arm.reg[14], arm.reg[15],
+            get_cpsr(), get_spsr(), arm.cpsr_low28 & 0x1F,
+            (arm.cpsr_low28 & 0x20) ? 1 : 0);
+    } else if (line == "statehash") {
+        uint64_t h = 1469598103934665603ULL;
+        h = fnv1a64_update(h, &arm, sizeof(arm));
+        if (mem_areas[1].ptr && mem_areas[1].size)
+            h = fnv1a64_update(h, mem_areas[1].ptr, mem_areas[1].size);
+        control_reply("STATEHASH fnv64=%016llx\n", (unsigned long long)h);
+    } else if (line == "stats" || line == "stats --json") {
+        uint32_t lcd_control = 0, lcd_upbase = 0, lcd_lpbase = 0, lcd_fb = 0, lcd_im = 0;
+        lcd_debug_info(&lcd_control, &lcd_upbase, &lcd_lpbase, &lcd_fb, &lcd_im);
+        uint64_t sh = screen_fnv64();
+        if (line == "stats --json") {
+            char fbuf[8192];
+            fidelity_snapshot(fbuf, sizeof(fbuf));
+            std::string fesc;
+            json_escape(fbuf, fesc);
+            char out[12288];
+            snprintf(out, sizeof(out),
+                "{\"pc\":\"%08x\",\"cpsr\":\"%08x\",\"mode\":%u,\"thumb\":%d,"
+                "\"insns\":%llu,\"extra_cycles\":%llu,\"uncached_reads\":%llu,"
+                "\"ticks\":%llu,\"screen_fnv64\":\"%016llx\","
+                "\"lcd\":{\"control\":\"%08x\",\"upbase\":\"%08x\",\"lpbase\":\"%08x\",\"fb\":\"%08x\",\"int_mask\":%u},"
+                "\"pmu\":{\"clocks_load\":\"%08x\",\"clocks\":\"%08x\",\"wake\":\"%08x\",\"disable\":\"%08x\",\"disable2\":\"%08x\",\"on_irq\":%d,\"suspect\":%u},"
+                "\"fidelity\":\"%s\"}\n",
+                arm.reg[15], get_cpsr(), arm.cpsr_low28 & 0x1F,
+                (arm.cpsr_low28 & 0x20) ? 1 : 0,
+                perf_insn_count, perf_extra_cycles, perf_uncached_reads,
+                control_tick, (unsigned long long)sh,
+                lcd_control, lcd_upbase, lcd_lpbase, lcd_fb, lcd_im,
+                pmu.clocks_load, pmu.clocks, pmu.wake_mask, pmu.disable, pmu.disable2,
+                pmu.on_irq_enabled ? 1 : 0, pmu.clocks_suspect_count,
+                fesc.c_str());
+            control_reply("STATS %s", out);
+        } else {
+            control_reply(
+                "STATS pc=%08x cpsr=%08x insns=%llu extra=%llu uncached=%llu "
+                "ticks=%llu screen=%016llx lcd=%08x/%08x/%08x pmu=%08x/%08x\n",
+                arm.reg[15], get_cpsr(), perf_insn_count, perf_extra_cycles,
+                perf_uncached_reads, control_tick, (unsigned long long)sh,
+                lcd_control, lcd_upbase, lcd_fb, pmu.clocks_load, pmu.clocks);
+        }
+    } else if (line == "perf") {
+        control_reply("PERF insns=%llu extra=%llu uncached=%llu\n",
+                      perf_insn_count, perf_extra_cycles, perf_uncached_reads);
+    } else if (line == "perfreset") {
+        perf_insn_count = 0;
+        perf_extra_cycles = 0;
+        perf_uncached_reads = 0;
+        control_reply("OK perfreset\n");
     } else if (line == "cxtimer") {
         timer_cx_reset();
         timer_cx_compat = 1;
@@ -526,6 +685,142 @@ static void control_handle_line(const std::string &line)
                 control_reply("OK injectos PC=%08x\n", arm.reg[15]);
             }
         }
+    } else if (line.rfind("run ", 0) == 0) {
+        unsigned long long ticks = 0;
+        if (sscanf(line.c_str(), "run %llu", &ticks) == 1) {
+            if (ticks == 0) {
+                control_reply("OK run ticks=%llu\n", control_tick);
+            } else if (run_pending) {
+                control_reply("ERR busy\n");
+            } else {
+                run_pending = true;
+                run_target_tick = control_tick + ticks;
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("synctick ", 0) == 0) {
+        unsigned long long mod = 0;
+        if (sscanf(line.c_str(), "synctick %llu", &mod) == 1 && mod > 0) {
+            synctick_active = true;
+            synctick_mod = mod;
+            if (control_tick % mod == 0) {
+                synctick_active = false;
+                control_reply("TICK=%llu\n", control_tick);
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("tapwait ", 0) == 0) {
+        int row, col, hold, min_ticks;
+        unsigned idle_pc = 0;
+        if (sscanf(line.c_str(), "tapwait %d %d %d %d %x",
+                   &row, &col, &hold, &min_ticks, &idle_pc) == 5 &&
+            row >= 0 && row < 8 && col >= 0 && col < 11 &&
+            hold > 0 && min_ticks >= 0) {
+            control_begin_tapwait(row, col, hold, min_ticks, idle_pc);
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("synctap ", 0) == 0) {
+        unsigned long long mod = 0;
+        int row, col, hold, min_ticks;
+        unsigned idle_pc = 0;
+        if (sscanf(line.c_str(), "synctap %llu %d %d %d %d %x",
+                   &mod, &row, &col, &hold, &min_ticks, &idle_pc) == 6 &&
+            mod > 0 && row >= 0 && row < 8 && col >= 0 && col < 11 &&
+            hold > 0 && min_ticks >= 0) {
+            if (tapwait_active || synctap_pending) {
+                control_reply("ERR busy\n");
+            } else {
+                synctap_pending = true;
+                synctap_mod = mod;
+                synctap_row = row;
+                synctap_col = col;
+                synctap_hold = hold;
+                synctap_min_ticks = min_ticks;
+                synctap_idle_pc = idle_pc;
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("tapv ", 0) == 0) {
+        int row, col, hold;
+        if (sscanf(line.c_str(), "tapv %d %d %d", &row, &col, &hold) == 3 &&
+            row >= 0 && row < 8 && col >= 0 && col < 11 && hold > 0) {
+            perf_insn_count = 0;
+            perf_extra_cycles = 0;
+            perf_uncached_reads = 0;
+            ::keypad_set_key(row, col, true);
+            vtap_keys.push_back({row, col, control_tick + (unsigned)hold});
+            control_reply("OK tapv\n");
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line == "statperf") {
+        control_reply("STAT PC=%08x insns=%llu extra=%llu uncached=%llu ticks=%llu\n",
+                      arm.reg[15], perf_insn_count, perf_extra_cycles,
+                      perf_uncached_reads, control_tick);
+    } else if (line.rfind("taptick ", 0) == 0) {
+        int row, col, hold, measure;
+        if (sscanf(line.c_str(), "taptick %d %d %d %d",
+                   &row, &col, &hold, &measure) == 4 &&
+            row >= 0 && row < 8 && col >= 0 && col < 11 &&
+            hold > 0 && measure > 0) {
+            perf_insn_count = 0;
+            perf_extra_cycles = 0;
+            perf_uncached_reads = 0;
+            ::keypad_set_key(row, col, true);
+            vtap_keys.push_back({row, col, control_tick + (unsigned)hold});
+            perf_tick_pending = true;
+            perf_tick_due = control_tick + (unsigned)measure;
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("perftick ", 0) == 0) {
+        int n;
+        if (sscanf(line.c_str(), "perftick %d", &n) == 1 && n > 0) {
+            perf_insn_count = 0;
+            perf_extra_cycles = 0;
+            perf_uncached_reads = 0;
+            perf_tick_pending = true;
+            perf_tick_due = control_tick + (unsigned)n;
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line == "profreset") {
+        memset(perf_profile_hist, 0, sizeof(perf_profile_hist));
+        memset(perf_profile_hi, 0, sizeof(perf_profile_hi));
+        perf_profile_countdown = 256;
+        control_reply("OK profreset\n");
+    } else if (line.rfind("profdumphi ", 0) == 0) {
+        char fp[512];
+        if (sscanf(line.c_str(), "profdumphi %511s", fp) == 1) {
+            FILE *f = fopen(fp, "wb");
+            if (!f) {
+                control_reply("ERR open\n");
+            } else {
+                size_t gw = fwrite(perf_profile_hi, sizeof(perf_profile_hi), 1, f);
+                fclose(f);
+                control_reply("%s profdumphi %zu\n", gw == 1 ? "OK" : "ERR", sizeof(perf_profile_hi));
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
+    } else if (line.rfind("profdump ", 0) == 0) {
+        char fp[512];
+        if (sscanf(line.c_str(), "profdump %511s", fp) == 1) {
+            FILE *f = fopen(fp, "wb");
+            if (!f) {
+                control_reply("ERR open\n");
+            } else {
+                size_t gw = fwrite(perf_profile_hist, sizeof(perf_profile_hist), 1, f);
+                fclose(f);
+                control_reply("%s profdump %zu\n", gw == 1 ? "OK" : "ERR", sizeof(perf_profile_hist));
+            }
+        } else {
+            control_reply("ERR args\n");
+        }
     } else if (line == "ping") {
         control_reply("pong\n");
     } else if (!line.empty()) {
@@ -537,6 +832,8 @@ static void control_poll()
 {
     if (control_port <= 0)
         return;
+
+    control_tick++;
 
     if (control_listen < 0) {
         control_listen = socket(AF_INET, SOCK_STREAM, 0);
@@ -603,6 +900,53 @@ static void control_poll()
             pending_keys.erase(pending_keys.begin() + i);
         } else {
             i++;
+        }
+    }
+
+    for (size_t i = 0; i < vtap_keys.size();) {
+        if (control_tick >= vtap_keys[i].due_tick) {
+            ::keypad_set_key(vtap_keys[i].row, vtap_keys[i].col, false);
+            vtap_keys.erase(vtap_keys.begin() + i);
+        } else {
+            i++;
+        }
+    }
+
+    if (perf_tick_pending && control_tick >= perf_tick_due) {
+        perf_tick_pending = false;
+        control_reply("PERF insns=%llu extra=%llu uncached=%llu ticks=%llu\n",
+                      perf_insn_count, perf_extra_cycles, perf_uncached_reads,
+                      control_tick);
+    }
+
+    if (run_pending && control_tick >= run_target_tick) {
+        run_pending = false;
+        control_reply("OK run ticks=%llu\n", control_tick);
+    }
+
+    if (synctick_active && control_tick % synctick_mod == 0) {
+        synctick_active = false;
+        control_reply("TICK=%llu\n", control_tick);
+    }
+
+    if (synctap_pending && control_tick % synctap_mod == 0) {
+        synctap_pending = false;
+        control_begin_tapwait(synctap_row, synctap_col, synctap_hold,
+                              synctap_min_ticks, synctap_idle_pc);
+    }
+
+    if (tapwait_active && control_tick >= tapwait_min_tick) {
+        if (arm.reg[15] == tapwait_idle_pc) {
+            tapwait_idle_count++;
+            if (tapwait_idle_count >= 2) {
+                tapwait_active = false;
+                control_reply("PERF insns=%llu extra=%llu uncached=%llu ticks=%llu start=%llu\n",
+                              perf_insn_count, perf_extra_cycles,
+                              perf_uncached_reads, control_tick,
+                              tapwait_start_tick);
+            }
+        } else {
+            tapwait_idle_count = 0;
         }
     }
 }

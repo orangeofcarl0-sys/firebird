@@ -28,6 +28,12 @@ static inline uint16_t BSWAP16(uint16_t x) { return x << 8 | x >> 8; }
 
 extern int cycle_count_delta __asm__("cycle_count_delta");
 extern uint32_t cpu_events __asm__("cpu_events");
+extern unsigned long long perf_insn_count;
+extern unsigned long long perf_extra_cycles;
+extern unsigned long long perf_uncached_reads;
+extern unsigned long long perf_profile_countdown;
+extern unsigned int perf_profile_hist[0x60000];
+extern unsigned int perf_profile_hi[0x4000];
 #define EVENT_IRQ 1
 #define EVENT_FIQ 2
 #define EVENT_RESET 4
@@ -108,6 +114,7 @@ bool snapshot_write(emu_snapshot *snapshot, const void *src, int size);
 bool emu_start(unsigned int port_gdb, unsigned int port_rdbg, const char *snapshot);
 void emu_loop(bool reset);
 bool emu_suspend(const char *file);
+bool emu_load_snapshot(const char *file);
 void emu_cleanup();
 
 #ifdef __cplusplus

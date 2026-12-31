@@ -31,6 +31,16 @@
  * to the next scheduled event. See sched.c */
 int cycle_count_delta = 0;
 
+unsigned long long perf_insn_count;
+unsigned long long perf_extra_cycles;
+unsigned long long perf_uncached_reads;
+
+/* Local PC-sampling profiler: translation_next decrements countdown by the
+ * executed block instruction count and records ARM_PC bucket (64-byte). */
+unsigned long long perf_profile_countdown = 256;
+unsigned int perf_profile_hist[0x60000];
+unsigned int perf_profile_hi[0x4000];
+
 uint32_t cpu_events;
 
 bool do_translate = true;
@@ -537,6 +547,83 @@ bool emu_suspend(const char *file)
         remove(tmpfile.c_str());
         return false;
     }
+    return true;
+}
+
+bool emu_load_snapshot(const char *file)
+{
+    gui_busy_raii gui_busy;
+
+    FILE *fp = fopen_utf8(file, "rb");
+    if (!fp)
+        return false;
+    int dupfd = dup(fileno(fp));
+    fclose(fp);
+    fp = nullptr;
+    gzFile gzf = gzdopen(dupfd, "r");
+    if (!gzf) {
+        close(dupfd);
+        return false;
+    }
+
+    emu_snapshot snapshot = {};
+    snapshot.stream_handle = gzf;
+    if (!snapshot_read(&snapshot, &snapshot.header, sizeof(snapshot.header))) {
+        gzclose(gzf);
+        return false;
+    }
+    if (snapshot.header.sig != SNAPSHOT_SIG ||
+        snapshot.header.version != SNAPSHOT_VER) {
+        gzclose(gzf);
+        return false;
+    }
+
+    /* Re-establish scheduler callbacks that are not stored in snapshots. */
+    sched.items[SCHED_THROTTLE].clock = CLOCK_27M;
+    sched.items[SCHED_THROTTLE].proc = throttle_interval_event;
+    if (fb_fidelity.usbip_poll_us) {
+        sched.items[SCHED_USBIP].clock = CLOCK_27M;
+        sched.items[SCHED_USBIP].proc = usbip_poll_event;
+    }
+    setup_pace_event();
+    pace_next_wall_us = 0;
+
+    path_boot1 = std::string(snapshot.header.path_boot1);
+    path_flash = std::string(snapshot.header.path_flash);
+
+    uint32_t sdram_size, dummy;
+    bool ok = flash_resume(&snapshot)
+            && flash_read_settings(&sdram_size, &product, &features, &asic_user_flags)
+            && cpu_resume(&snapshot)
+            && memory_resume(&snapshot)
+            && sched_resume(&snapshot)
+            && gzread(gzf, &dummy, sizeof(dummy)) == 0
+            && gzeof(gzf);
+    if (gzclose(gzf) != Z_OK)
+        ok = false;
+    if (!ok)
+        return false;
+
+    /* Snapshot does not contain the boot ROM area; reload it and rebuild
+     * read-only/breakpoint flags, then rebuild host translation/MMU caches. */
+    uint8_t *rom = (uint8_t *)mem_areas[0].ptr;
+    if (!rom)
+        return false;
+    memset(rom, -1, 0x80000);
+    for (int i = 0x00000; i < 0x80000; i += 4)
+        RAM_FLAGS(&rom[i]) = RF_READ_ONLY |
+            (fb_fidelity.bus_model ? RF_READ_BREAKPOINT : 0);
+    FILE *f = fopen_utf8(path_boot1.c_str(), "rb");
+    if (!f) {
+        gui_perror(path_boot1.c_str());
+        return false;
+    }
+    (void)fread(rom, 1, 0x80000, f);
+    fclose(f);
+
+    flush_translations();
+    addr_cache_flush();
+    sched_update_next_event(0);
     return true;
 }
 
