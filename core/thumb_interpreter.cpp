@@ -124,6 +124,7 @@ void cpu_thumb_loop() {
 
         arm.reg[15] += 2;
         cycle_count_delta++;
+        ++perf_insn_count;
         cpu_pipe_info_t tp;
         if (pipe_on) {
             cpu_pipe_thumb_decode(insn, &tp);

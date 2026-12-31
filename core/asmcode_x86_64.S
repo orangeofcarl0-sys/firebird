@@ -76,9 +76,36 @@ addr_ok:
     lea     translation_table(%rip), %r8
     add     %r8, %rdx
 
-    // Cycle accounting is per instruction in generated code (%r15 holds
-    // &cycle_count_delta), so bus hooks inside a block observe the actual
-    // instruction time and fault refunds do not rewind precharged cycles.
+    // Perf accounting keeps block-level count; cycle accounting is per
+    // instruction in generated code (%r15 = &cycle_count_delta).
+    mov     TRANS_END_PTR(%rdx), %rcx
+    sub     %rax, %rcx
+    shr     $2, %rcx
+    lea     perf_insn_count(%rip), %r9
+    add     %rcx, (%r9)
+
+    // Exact PC bucket profiler: add executed block instruction count to
+    // 64-byte bucket for 0x10000000..0x117FFFFF; also 4-byte bucket for
+    // 0x103B0000..0x103BFFFF in perf_profile_hi.
+    mov     ARM_PC(%rbx), %r8d
+    mov     %r8d, %r9d
+    subl    $0x103b0000, %r9d
+    cmpl    $0x00010000, %r9d
+    jae     .Lprof_lo
+    shr     $2, %r9d
+    lea     perf_profile_hi(%rip), %r8
+    add     %ecx, (%r8,%r9,4)
+    jmp     .Lprof_done
+.Lprof_lo:
+    mov     ARM_PC(%rbx), %r9d
+    subl    $0x10000000, %r9d
+    cmpl    $0x01800000, %r9d
+    jae     .Lprof_done
+    shr     $6, %r9d
+    lea     perf_profile_hist(%rip), %r8
+    add     %ecx, (%r8,%r9,4)
+.Lprof_done:
+
     mov     %rax, %rcx
     sub     TRANS_START_PTR(%rdx), %rcx
     mov     TRANS_JUMP_TABLE(%rdx), %rdx

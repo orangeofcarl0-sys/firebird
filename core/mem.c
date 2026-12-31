@@ -182,6 +182,7 @@ static int fidelity_uncached_access(uint32_t addr) {
     if (!fb_fidelity.uncached_access_ns ||
         addr < fb_fidelity.uncached_lo || addr >= fb_fidelity.uncached_hi)
         return 0;
+    perf_uncached_reads++;
     /* Consume guest virtual cycles instead of sleeping wall-clock time so
      * the penalty participates in scheduling/timers like real wait states. */
     static uint64_t pending_q8; /* cycles * 256 */
@@ -196,6 +197,7 @@ static int fidelity_uncached_access(uint32_t addr) {
         if (cycles > 0x7fffffffULL)
             cycles = 0x7fffffffULL;
         cycle_count_delta += (int)cycles;
+        perf_extra_cycles += cycles;
     }
     return 1;
 }

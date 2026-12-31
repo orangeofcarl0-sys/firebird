@@ -126,6 +126,7 @@ void cpu_arm_loop()
 
         arm.reg[15] += 4; // Increment now to account for the pipeline
         ++cycle_count_delta;
+        ++perf_insn_count;
         if (pipe_on) {
             uint32_t raw = p->raw;
             uint32_t cond = raw >> 28;

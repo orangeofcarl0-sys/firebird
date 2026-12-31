@@ -1242,6 +1242,7 @@ void translate_fix_pc() {
     /* Per-instruction increments in generated code already accounted for
      * every instruction executed up to (and including) the fault; there is
      * no precharged block cycle window to refund. */
+    perf_insn_count -= ((uintptr_t)translation_table[index].end_ptr - (uintptr_t)insnp) >> 2;
     in_translation_rsp = NULL;
 
     assert(!(arm.cpsr_low28 & 0x20));
