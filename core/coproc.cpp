@@ -11,10 +11,10 @@ void do_cp15_mrc(uint32_t insn)
         case 0x000000: /* MRC p15, 0, <Rd>, c0, c0, 0: ID Code Register */
             value = 0x41069264; /* ARM926EJ-S revision 4 */
             break;
-        case 0x000010: /* MRC p15, 0, <Rd>, c0, c0, 1: Cache Type Register */
+        case 0x000020: /* MRC p15, 0, <Rd>, c0, c0, 1: Cache Type Register */
             value = 0x1D112152; /* ICache: 16KB 4-way 8 word, DCache: 8KB 4-way 8 word */
             break;
-        case 0x000020: /* MRC p15, 0, <Rd>, c0, c0, 2: TCM Status Register */
+        case 0x000040: /* MRC p15, 0, <Rd>, c0, c0, 2: TCM Status Register */
             value = 0;
             break;
         case 0x010000: /* MRC p15, 0, <Rd>, c1, c0, 0: Control Register */
