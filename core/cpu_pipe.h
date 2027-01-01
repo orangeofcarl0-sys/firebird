@@ -28,6 +28,13 @@ void cpu_pipe_thumb_decode(uint16_t insn, cpu_pipe_info_t *out);
 /* ARM condition-code evaluation using the individual CPSR flag bits. */
 int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v);
 
+/* R5: exception-entry pipeline refill for UND/SWI/PABT/DABT/IRQ/FIQ.
+ * ARM926EJ-S exception entry refills the execute pipeline for all six
+ * exception classes; the cadence uses cpu_taken_branch_cycles and is only
+ * charged when bus_model && cpu_pipeline_model are enabled.  Returns 0 for
+ * EX_RESET and invalid/reserved vectors. */
+uint32_t cpu_pipe_exception_refill_cycles(int type);
+
 /* Runtime load-use state for the non-JIT ARM fallback path and the Thumb
  * interpreter (the x86_64 JIT keeps its state in %r14d).  Reset on mode
  * switches/exceptions and at JIT entry. */

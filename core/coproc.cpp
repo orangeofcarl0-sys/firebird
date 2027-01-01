@@ -42,7 +42,7 @@ void do_cp15_mrc(uint32_t insn)
             value = fidelity_bus_cache_test_clean(1);
             break;
         case 0x0D0000: /* MRC p15, 0, <Rd>, c13, c0, 0: Read FCSE PID */
-            value = 0;
+            value = arm.fcse_pid;
             break;
         case 0x0F0000: /* MRC p15, 0, <Rd>, c15, c0, 0: Debug Override Register */
             // Unimplemented
@@ -181,6 +181,18 @@ void do_cp15_mcr(uint32_t insn)
              * interface; does not clean or invalidate the D-cache. */
             fidelity_bus_write_buffer_drain();
             break;
+        case 0x0D0000: { /* MCR p15, 0, <Rd>, c13, c0, 0: Write FCSE PID */
+            /* Fast Context Switch Extension: PID occupies bits 31:25 and is
+             * applied to VAs below 32 MiB.  A changed PID affects translation
+             * of possibly cached pages/translations, so flush the TLB/cache
+             * view just like a TTB/domain change. */
+            uint32_t new_pid = value & 0xFE000000u;
+            if (new_pid != arm.fcse_pid) {
+                arm.fcse_pid = new_pid;
+                cp15_addr_cache_flush();
+            }
+            break;
+        }
         case 0x0F0000: /* MCR p15, 0, <Rd>, c15, c0, 0: Debug Override Register */
             #ifdef SUPPORT_LINUX
                 // Normally ignored, but somehow needed for linux to boot correctly

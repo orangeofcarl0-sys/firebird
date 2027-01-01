@@ -38,6 +38,10 @@ typedef struct arm_state {  // Remember to update asmcode.S if this gets rearran
     uint32_t r13_abt[2], spsr_abt;
     uint32_t r13_und[2], spsr_und;
 
+    /* R5: CP15 c13 FCSE PID (bits 31:25, zero when disabled).  Placed
+     * before the trailing byte so all earlier field offsets used by
+     * asmcode*.S remain unchanged and the word stays naturally aligned. */
+    uint32_t fcse_pid;
     uint8_t  interrupts;
 }
 #ifndef __EMSCRIPTEN__

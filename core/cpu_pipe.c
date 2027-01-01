@@ -48,6 +48,20 @@ int cpu_pipe_runtime_poll(cpu_pipe_runtime_cfg_t *cfg)
     return 1;
 }
 
+uint32_t cpu_pipe_exception_refill_cycles(int type)
+{
+    /* Types 1..7 except reserved 5: UNDEFINED, SWI, PREFETCH_ABORT,
+     * DATA_ABORT, IRQ, FIQ.  Reset (0) is handled separately. */
+    if (type < 1 || type > 7 || type == 5)
+        return 0;
+    if (!fb_fidelity.bus_model || !fb_fidelity.cpu_pipeline_model)
+        return 0;
+    uint32_t pen = fb_fidelity.cpu_taken_branch_cycles;
+    if (pen > FIDELITY_MAX_CYCLE_COST)
+        pen = FIDELITY_MAX_CYCLE_COST;
+    return pen;
+}
+
 int cpu_pipe_arm_cond_passed(uint32_t cond, int n, int z, int c, int v)
 {
     int invert = (int)(cond & 1u);

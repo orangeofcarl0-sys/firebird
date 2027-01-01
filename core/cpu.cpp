@@ -303,17 +303,13 @@ static const constexpr uint8_t exc_flags[] = {
 void cpu_exception(int type)
 {
     cpu_pipe_reset_state();
-    /* ARM926EJ-S: SWI and undefined-instruction exceptions are recognized in
-     * Execute and take 1 execute + 2-cycle pipeline refill (same refill
-     * penalty as a taken branch).  IRQ/FIQ/abort entry timing depends on
-     * sampling/fault stage and is intentionally not generalized here. */
-    if ((type == EX_SWI || type == EX_UNDEFINED) &&
-        fb_fidelity.bus_model && fb_fidelity.cpu_pipeline_model) {
-        uint32_t pen = fb_fidelity.cpu_taken_branch_cycles;
-        if (pen > FIDELITY_MAX_CYCLE_COST)
-            pen = FIDELITY_MAX_CYCLE_COST;
+    /* ARM926EJ-S exception entry refills the pipeline for UND/SWI/PABT/DABT/
+     * IRQ/FIQ.  The refill cadence is the calibrated taken-branch penalty and
+     * is managed by cpu_pipe_exception_refill_cycles (bus/pipeline model
+     * gated); reset is not charged here. */
+    uint32_t pen = cpu_pipe_exception_refill_cycles(type);
+    if (pen)
         cycle_count_delta += (int)pen;
-    }
     /* Switch mode, disable interrupts */
     uint32_t old_cpsr = get_cpsr();
     set_cpsr_full((old_cpsr & ~0x3F) | exc_flags[type]);

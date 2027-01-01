@@ -382,6 +382,26 @@ static void control_handle_line(const std::string &line)
             path = line.substr(6);
         fidelity_open_trace(path.c_str());
         control_reply("OK trace %s\n", path.empty() ? "off" : path.c_str());
+    } else if (line == "translate" || line.rfind("translate ", 0) == 0) {
+        if (line == "translate") {
+            control_reply("TRANSLATE %s\n", do_translate ? "on" : "off");
+        } else {
+            int v = -1;
+            if (sscanf(line.c_str(), "translate %d", &v) == 1 &&
+                (v == 0 || v == 1)) {
+                do_translate = (v != 0);
+                /* R5 path-regression support: toggle between x86_64 JIT and
+                 * the ARM/Thumb interpreter fallback without changing CPU or
+                 * memory state; invalidate cached translations so existing
+                 * blocks do not bypass the switch. */
+                flush_translations();
+                addr_cache_flush();
+                cpu_pipe_reset_state();
+                control_reply("OK translate %d\n", v);
+            } else {
+                control_reply("ERR args\n");
+            }
+        }
     } else if (line == "fidelity" || line == "fidelityreload") {
         if (line == "fidelityreload") {
             fidelity_reload();
@@ -1235,6 +1255,10 @@ int main(int argc, char *argv[])
 	}
 
 	fidelity_init();
+	/* R5: deterministic interpreter-path runs can disable JIT translation
+	 * with FB_HEADLESS_NO_TRANSLATE=1 (also toggleable via `translate`). */
+	if (getenv("FB_HEADLESS_NO_TRANSLATE"))
+		do_translate = false;
 
 	if(!emu_start(port_gdb, 0, snapshot))
 		return 1;

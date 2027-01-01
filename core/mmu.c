@@ -99,8 +99,16 @@ uint32_t mmu_translate(uint32_t addr, bool writing, fault_proc *fault, uint8_t *
     if (!(arm.control & 1))
         return addr;
 
+    /* ARM926EJ-S FCSE: PID replaces VA bits [31:25] for addresses below
+     * 32 MiB before the translation-table walk.  Low 25 bits (and thus page
+     * offsets) are unchanged; physical mapping comes from the remapped
+     * section/page entry. */
+    uint32_t va = addr;
+    if (arm.fcse_pid && addr < 0x02000000u)
+        va = addr | arm.fcse_pid;
+
     uint32_t *table = mmu_translation_table;
-    uint32_t entry = table[addr >> 20];
+    uint32_t entry = table[va >> 20];
     uint32_t domain = entry >> 5 & 0x0F;
     uint32_t status = domain << 4;
     uint32_t ap;
@@ -116,7 +124,7 @@ uint32_t mmu_translate(uint32_t addr, bool writing, fault_proc *fault, uint8_t *
                 if (fault) error("Bad page table pointer");
                 return 0xFFFFFFFF;
             }
-            entry = table[addr >> 12 & 0xFF];
+            entry = table[va >> 12 & 0xFF];
             break;
         case 2: /* Section (1MB) */
             page_size = 0x100000;
@@ -128,7 +136,7 @@ uint32_t mmu_translate(uint32_t addr, bool writing, fault_proc *fault, uint8_t *
                 if (fault) error("Bad page table pointer");
                 return 0xFFFFFFFF;
             }
-            entry = table[addr >> 10 & 0x3FF];
+            entry = table[va >> 10 & 0x3FF];
             break;
     }
 
@@ -140,11 +148,11 @@ uint32_t mmu_translate(uint32_t addr, bool writing, fault_proc *fault, uint8_t *
             return 0xFFFFFFFF;
         case 1: /* Large page (64kB) */
             page_size = 0x10000;
-            ap = entry >> (addr >> 13 & 6);
+            ap = entry >> (va >> 13 & 6);
             break;
         case 2: /* Small page (4kB) */
             page_size = 0x1000;
-            ap = entry >> (addr >> 9 & 6);
+            ap = entry >> (va >> 9 & 6);
             break;
         case 3: /* Tiny page (1kB) */
             page_size = 0x400;
@@ -195,7 +203,7 @@ perm_fault:
         }
     }
 
-    return (entry & -page_size) | (addr & (page_size - 1));
+    return (entry & -page_size) | (va & (page_size - 1));
 }
 
 void mmu_user_access(uint32_t addr, bool writing)
