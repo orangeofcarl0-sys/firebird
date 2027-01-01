@@ -25,6 +25,7 @@
 #include "core/misc.h"
 #include "core/mmu.h"
 #include "core/translate.h"
+#include "core/cpu_pipe.h"
 #include "core/usb.h"
 #include "core/usbhost.h"
 #include "core/usbip.h"
@@ -382,8 +383,15 @@ static void control_handle_line(const std::string &line)
         fidelity_open_trace(path.c_str());
         control_reply("OK trace %s\n", path.empty() ? "off" : path.c_str());
     } else if (line == "fidelity" || line == "fidelityreload") {
-        if (line == "fidelityreload")
+        if (line == "fidelityreload") {
             fidelity_reload();
+            /* R4: translated x86_64 blocks bake pipeline/hazard constants
+             * (branch/load-use penalties); invalidate them so hot-reloaded
+             * fidelity config applies to already-translated guest code too. */
+            flush_translations();
+            addr_cache_flush();
+            cpu_pipe_reset_state();
+        }
         char buf[4096];
         fidelity_snapshot(buf, sizeof(buf));
         control_reply("FIDELITY %s\n", buf);

@@ -143,10 +143,13 @@ static void fidelity_apply_profile(fidelity_config_t *cfg, fidelity_profile_t pr
             cfg->nand_block_erase_us = 8000;
             break;
         case FIDELITY_PROFILE_REAL45:
-            /* Share real31 hardware baseline until 4.5-specific timing is
-             * measured; 4.5 port overhead can be layered here later. */
-            cfg->usb_echo_rtt_us = 3300;
-            cfg->usb_chunk_rtt_us = 2400;
+            /* R3 calibration from Gate F4 real OS4.54.48 host baseline runs
+             * (docs/real_evidence/cx454_m4_23_sprint7_f4_hw_baseline_run{1,2}):
+             * ECHO RTT p50 3.528/3.501 ms, PUT 252B chunk RTT p50
+             * 3.114/3.118 ms.  NAND/LCD keep the shared baseline values until
+             * direct NAND busy/GC and LCD underflow probes are available. */
+            cfg->usb_echo_rtt_us = 3515;
+            cfg->usb_chunk_rtt_us = 3116;
             cfg->usb_urb_timeout_ms = 30000;
             cfg->usb_out_backpressure = 1;
             cfg->usbip_poll_us = 1000;
