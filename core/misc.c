@@ -448,9 +448,15 @@ void rtc_write(uint32_t addr, uint32_t value) {
 int misc_force_cx_board = 0;
 uint32_t misc_read(uint32_t addr) {
     struct timerpair *tp = &timer.pairs[((addr - 0x10) >> 3) & 3];
+    /* Index 1 (CAS, asic_user_flags=1) carries the real Classic Clickpad CAS
+     * readout observed on hardware via guest test diag.timer_pmu:
+     * 0x900A0028=0x42A5B504 (lo), 0x900A002C=0x0761AA59 (hi).
+     * The 64-bit value includes the documented 8 parity bits; bits 58-62
+     * still encode the CAS user flag (0x01).  Other flag indices have no
+     * real-device sample yet and keep their existing synthetic values. */
     static const struct { uint32_t hi, lo; } idreg[4] = {
     { 0x00000000, 0x00000000 },
-    { 0x04000001, 0x00010105 },
+    { 0x0761AA59, 0x42A5B504 },
     { 0x88000001, 0x00010107 },
     { 0x8C000000, 0x00000002 },
 };
